@@ -14,6 +14,23 @@ EVENTS.update(dict.fromkeys(('High Jump', 'Pole Vault', 'Long Jump', 'Triple Jum
 EVENTS.update(dict.fromkeys(('Pentathlon', 'Heptathlon', 'Decathlon'), 'points'))
 
 
+DISCIPLINES = {
+    'Sprints': ('55m', '60m', '100m', '200m', '300m', '400m', '500m'),
+    'Middle distance': ('600m', '800m', '1000m', '1500m', '1600m', 'Mile'),
+    'Distance': ('3000m', '3200m', '2 Mile', '5000m', '10000m', '2000m Steeplechase',
+                 '3000m Steeplechase'),
+    'Hurdles': ('55m Hurdles', '60m Hurdles', '100m Hurdles', '110m Hurdles',
+                '300m Hurdles', '400m Hurdles'),
+    'Jumps': ('High Jump', 'Pole Vault', 'Long Jump', 'Triple Jump'),
+    'Throws': ('Shot Put', 'Discus', 'Hammer', 'Weight Throw', 'Javelin'),
+    'Combined events': ('Pentathlon', 'Heptathlon', 'Decathlon'),
+}
+
+
+def disciplines(marks):
+    return [label for label, events in DISCIPLINES.items() if any(event in marks for event in events)]
+
+
 def number(value, low, high):
     if isinstance(value, bool):
         raise ValueError('Enter a number.')
@@ -58,31 +75,51 @@ def scores(profile, level, cohorts):
             ties = cohort.count(value)
             percentiles.append((beaten + ties / 2) * 100 / len(cohort))
     athletic = round(max(percentiles)) if percentiles else None
-    gpa, sat, act = (profile.get(key) for key in ('gpa', 'sat', 'act'))
-    tests = [score for score in (sat / 16 if sat is not None else None,
-                                 act * 100 / 36 if act is not None else None) if score is not None]
-    academic = None if gpa is None else round(
-        gpa * 25 if not tests else gpa * 25 * 2 / 3 + max(tests) / 3)
+    academic = academic_index(profile)
     overall = None if athletic is None or academic is None else round(.7 * athletic + .3 * academic)
     return {'athletic': athletic, 'academic': academic, 'overall': overall}
 
+def academic_index(profile):
+    gpa, sat, act = (profile.get(key) for key in ('gpa', 'sat', 'act'))
+    tests = [score for score in (sat / 16 if sat is not None else None,
+                                 act * 100 / 36 if act is not None else None) if score is not None]
+    return None if gpa is None else round(
+        gpa * 25 if not tests else gpa * 25 * 2 / 3 + max(tests) / 3)
 
-def screen(profile, program, score):
-    checks = []
-    for key, minimum in program['scores'].items():
-        value = score[key]
-        checks.append(None if value is None else minimum - value)
-    for event, cutoff in program['events'].items():
-        value = profile['marks'].get(event)
-        if profile['category'] != program['category'] or value is None:
-            checks.append(None)
-        else:
-            difference = value - cutoff if EVENTS[event] == 'seconds' else cutoff - value
-            checks.append(100 * difference / cutoff)
+
+def program_fit(profile, program):
+    """Evaluate the athlete's closest event match and any academic requirement."""
     if profile['category'] != program['category']:
-        return 'Needs review'
-    if any(gap is not None and gap > 0 and gap >= program['margin'] for gap in checks):
-        return 'Not currently viable'
-    if not checks or any(gap is None or gap > 0 for gap in checks):
-        return 'Needs review'
-    return 'Meets standards'
+        return None, 'Needs review'
+
+    gaps = []
+    minimum = program['scores'].get('academic')
+    if minimum is not None:
+        academic = academic_index(profile)
+        gaps.append(None if academic is None else minimum - academic)
+
+    if program['events']:
+        event_gaps = []
+        for event, cutoff in program['events'].items():
+            value = profile['marks'].get(event)
+            if value is not None:
+                shortfall = value - cutoff if EVENTS[event] == 'seconds' else cutoff - value
+                event_gaps.append(round(100 * shortfall / cutoff, 9))
+        gaps.append(min(event_gaps, default=None))
+
+    known_gaps = [max(0, gap) for gap in gaps if gap is not None]
+    complete = bool(gaps) and len(known_gaps) == len(gaps)
+    recruit_score = 100 - min(100, max(known_gaps)) if complete else None
+
+    fit_minimum = program['scores'].get('overall')
+    screening_gaps = gaps.copy()
+    if fit_minimum is not None:
+        screening_gaps.append(None if recruit_score is None else fit_minimum - recruit_score)
+    margin = program['margin']
+    if any(gap is not None and gap > 0 and gap >= margin for gap in screening_gaps):
+        status = 'Not currently viable'
+    elif not complete or any(gap is None or gap > 0 for gap in screening_gaps):
+        status = 'Needs review'
+    else:
+        status = 'Meets standards'
+    return round(recruit_score, 1) if recruit_score is not None else None, status

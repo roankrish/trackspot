@@ -12,13 +12,12 @@ import secrets
 import sqlite3
 import time
 
-from scoring import CATEGORIES, EVENTS, LEVELS, load_cohorts, mark, number, scores, screen
+from scoring import CATEGORIES, EVENTS, LEVELS, academic_index, disciplines, mark, number, program_fit
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'tracker.sqlite3'
-COHORTS = {}
 DEMO = False
-FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'athletic', 'academic', 'overall')
+FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall')
 
 
 def connect():
@@ -94,7 +93,7 @@ def save_program(data):
         'level': option(data['level'], LEVELS),
         'events': {option(event, EVENTS): mark(value, EVENTS[event])
                    for event, value in data['events'].items()},
-        'scores': {option(key, ('athletic', 'academic', 'overall')): number(value, 0, 100)
+        'scores': {option(key, ('academic', 'overall')): number(value, 0, 100)
                    for key, value in data['scores'].items() if value not in ('', None)},
         'margin': number(data.get('margin', 10), 0, 100),
     }
@@ -115,12 +114,25 @@ def create_account(db, email, password, role, data):
     return cursor.lastrowid
 
 
-def project(profile, score, submitted=False):
+def project(profile):
     allowed = set(profile['visible'])
     return {'name': profile['name'], 'category': profile['category'],
+            'disciplines': disciplines(profile['marks']) if 'marks' in allowed else [],
             'details': {key: profile[key] for key in ('marks', 'gpa', 'sat', 'act', 'contact')
                         if key in allowed},
-            'scores': score if submitted else {key: value for key, value in score.items() if key in allowed}}
+            'scores': {'academic': academic_index(profile)} if 'academic' in allowed else {}}
+
+
+def discovery_fit(profile, program):
+    allowed = set(profile['visible'])
+    if 'overall' not in allowed:
+        return None
+    if program['events'] and 'marks' not in allowed:
+        return None
+    if 'academic' in program['scores'] and 'academic' not in allowed:
+        return None
+    score, _ = program_fit(profile, program)
+    return score
 
 
 def dashboard(db, user):
@@ -130,27 +142,34 @@ def dashboard(db, user):
     if athlete:
         programs = db.execute("SELECT id, data FROM users WHERE role = 'coach' ORDER BY id").fetchall()
         result['programs'] = [{'id': row['id'], **json.loads(row['data'])} for row in programs]
-        result['scores'] = scores(data, data['level'], COHORTS)
+        result['academic'] = academic_index(data)
         rows = db.execute('SELECT s.*, u.data other FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
     else:
         result['athletes'] = []
-        for row in db.execute("SELECT data FROM users WHERE role = 'athlete'"):
+        for row in db.execute("SELECT id, data FROM users WHERE role = 'athlete'"):
             profile = json.loads(row['data'])
             if profile['discover'] and profile['category'] == data['category']:
-                result['athletes'].append(project(profile, scores(profile, data['level'], COHORTS)))
-        result['athletes'].sort(key=lambda item: (item['scores'].get('overall') if item['scores'].get('overall')
-                                                 is not None else -1), reverse=True)
+                item = {'id': row['id'], **project(profile)}
+                fit = discovery_fit(profile, data)
+                if fit is not None:
+                    item['scores']['overall'] = fit
+                result['athletes'].append(item)
+        result['athletes'].sort(key=lambda item: item['scores'].get('overall', -1), reverse=True)
         rows = db.execute('SELECT s.*, u.data other FROM submissions s JOIN users u ON u.id = s.athlete '
                           'WHERE s.coach = ? ORDER BY s.created DESC', (user['id'],))
     for row in rows:
         other = json.loads(row['other'])
         profile, program = (data, other) if athlete else (other, data)
-        score = scores(profile, program['level'], COHORTS)
+        score, status = program_fit(profile, program)
         item = {'id': row['coach' if athlete else 'athlete'], 'created': row['created'],
-                'review': row['review'], 'status': screen(profile, program, score),
+                'review': row['review'], 'status': status,
                 'level': program['level']}
-        item.update({'name': program['name'], 'scores': score} if athlete else project(profile, score, True))
+        if athlete:
+            item['name'] = program['name']
+        else:
+            item.update(project(profile))
+            item['scores']['overall'] = score
         result['submissions'].append(item)
     return result
 
@@ -186,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             with closing(connect()) as db:
                 user, _ = self.identity(db)
                 self.reply(200, {'events': EVENTS, 'levels': LEVELS, 'categories': CATEGORIES,
-                                 'demo': DEMO, 'benchmarks': bool(COHORTS),
+                                 'demo': DEMO,
                                  'account': dashboard(db, user) if user else None})
         else:
             self.reply(404, {'error': 'Page unavailable.'})
@@ -269,7 +288,7 @@ def seed():
                 'name': 'Jordan Rivera', 'category': 'Women', 'level': 'NCAA DIII',
                 'marks': {'800m': 138.2, '1500m': 281.4, 'Long Jump': 5.2},
                 'gpa': 3.78, 'sat': 1370, 'discover': True,
-                'visible': ['marks', 'athletic', 'overall']})),
+                'visible': ['marks']})),
             ('coach@example.test', 'coach', save_program({
                 'name': 'Ridgeline College', 'category': 'Women', 'level': 'NCAA DIII',
                 'events': {'800m': 145}, 'scores': {'academic': 75}, 'margin': 10})),
@@ -283,11 +302,10 @@ def seed():
 
 
 def main():
-    global DB, COHORTS, DEMO
+    global DB, DEMO
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--db', type=Path)
-    parser.add_argument('--benchmarks', type=Path)
     parser.add_argument('--demo', action='store_true')
     parser.add_argument('--add-coach', metavar='EMAIL')
     args = parser.parse_args()
@@ -302,8 +320,6 @@ def main():
         return
     if DEMO:
         seed()
-    path = args.benchmarks or (ROOT / 'sample-benchmarks.csv' if DEMO else ROOT / 'benchmarks.csv')
-    COHORTS = load_cohorts(path) if path.exists() or args.benchmarks else {}
     with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
         print(f'Recruit Tracker at http://127.0.0.1:{args.port}', flush=True)
         server.serve_forever()
