@@ -87,6 +87,19 @@ def academic_index(profile):
         gpa * 25 if not tests else gpa * 25 * 2 / 3 + max(tests) / 3)
 
 
+def standards_by_category(program):
+    if 'standards' in program:
+        return program['standards']
+    return {program['category']: {key: program[key] for key in ('events', 'scores', 'margin')}}
+
+
+def program_for_category(program, category):
+    standards = standards_by_category(program).get(category)
+    if standards is None:
+        return None
+    return {**program, **standards, 'category': category}
+
+
 def program_fit(profile, program):
     """Evaluate the athlete's closest event match and any academic requirement."""
     if profile['category'] != program['category']:

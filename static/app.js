@@ -9,7 +9,7 @@ const currentYear = new Date().getFullYear();
 const labels = {academic:'Academic index', overall:'Program recruit score',
   athletic:'Athletic fit', marks:'Event marks', gpa:'GPA', sat:'SAT', act:'ACT', contact:'Contact information'};
 const statusOptions = ['Submitted', 'In review', 'Interested', 'Closed'];
-let state, mode = 'athlete';
+let state, mode = 'athlete', standardsCategory;
 
 function el(tag, attrs = {}, ...children) {
   const element = document.createElement(tag);
@@ -42,6 +42,7 @@ async function load() {
   const response = await fetch('/api/state');
   if (!response.ok) throw new Error('Could not load the tracker.');
   state = await response.json();
+  if (state.account?.role !== 'coach') standardsCategory = undefined;
   render();
 }
 async function send(action, data, success) {
@@ -168,20 +169,35 @@ function athleteProfile(account) {
         key === 'overall' ? 'Program recruit score in coach search' : title)))),
     submit('Save profile')))];
 }
+function standardsSelector(program) {
+  const control = select('category',state.categories,standardsCategory ?? program.category);
+  for (const option of control.options) {
+    option.textContent = option.value === 'Men' ? 'Men’s' : 'Women’s';
+  }
+  control.addEventListener('change',() => {standardsCategory = control.value;});
+  return control;
+}
 function coachStandards(d) {
+  const category = standardsSelector(d);
+  const editors = Object.fromEntries(state.categories.map(key => {
+    const {events = {}, scores = {}, margin = 10} = d.standards[key] ?? {};
+    return [key,div('',
+      eventEditor('Event cutoffs',events),
+      div('fields',['academic','overall'].map(score =>
+        field('Minimum '+labels[score].toLowerCase(),input(score,scores[score],{type:'number',min:0,max:100,step:'any'}))),
+        field('Screening margin',input('margin',margin,{type:'number',min:0,max:100,step:'any',required:true}))))];
+  }));
+  const editor = div('',editors[category.value]);
+  category.addEventListener('change',() => editor.replaceChildren(editors[category.value]));
   return div('card',el('h2',{},'Program standards'),
-    el('p',{class:'muted'},'Add standards for every event you recruit for. Screening uses the athlete’s best match among events you both list, plus your academic minimum if set. The margin uses score points or event percent shortfall.'),
+    el('p',{class:'muted'},'Save each category separately. Screening uses the athlete’s best matching event and your academic minimum if set. The margin uses score points or event percent shortfall.'),
     form((data,target) => send('save',{
       ...data, events:eventValues(target), scores:{academic:data.academic,overall:data.overall}
     },'Standards saved.'),
     div('fields',field('Program name',input('name',d.name,{required:true,maxlength:100})),
-      field('Competition category',select('category',state.categories,d.category)),
+      field('Competition category',category),
       field('Division',select('level',state.levels,d.level))),
-    eventEditor('Event cutoffs',d.events),
-    div('fields',['academic','overall'].map(key =>
-      field('Minimum '+labels[key].toLowerCase(),input(key,d.scores[key],{type:'number',min:0,max:100,step:'any'}))),
-      field('Screening margin',input('margin',d.margin,{type:'number',min:0,max:100,step:'any',required:true}))),
-    submit('Save standards')));
+    editor,submit('Save standards')));
 }
 const badge = (text, discipline) => el('span',{
   class:'tag ' + (text === 'Not currently viable' ? 'low' : text === 'Meets standards' ? 'good' : ''),
@@ -271,14 +287,28 @@ function displayMark(event, value) {
 
 function coachDashboard(account) {
   const program = account.data;
-  const standards = Object.entries(program.events);
+  const category = standardsSelector(program);
+  const contents = div('');
+  function updateStandards() {
+    const standards = program.standards[category.value];
+    const events = Object.entries(standards?.events ?? {});
+    const scores = Object.entries(standards?.scores ?? {});
+    contents.replaceChildren(events.length || scores.length
+      ? div('standard-grid',
+          events.map(([event,value]) =>
+            div('standard',badge(event,eventDiscipline(event)),el('strong',{},displayMark(event,value)))),
+          scores.map(([score,value]) =>
+            div('standard',badge(labels[score] + ' minimum'),el('strong',{},value))))
+      : el('p',{class:'muted'},'No standards set for this category.'));
+  }
+  category.addEventListener('change',updateStandards);
+  updateStandards();
   return [
     heading('Hello, ' + program.name, 'Coach dashboard'),
     div('standards card',
       div('section-title',el('h2',{},'Your declared standards'),link('Edit standards','#standards')),
-      standards.length ? div('standard-grid', standards.map(([event,value]) =>
-        div('standard',badge(event,eventDiscipline(event)),el('strong',{},displayMark(event,value)))))
-        : el('p',{class:'muted'},'Add the standards you use to screen recruits.'),
+      field('Competition category',category),
+      contents,
       div('standards-track',el('span',{}),el('span',{}),el('span',{}))),
     div('quick-links',
       link('Submissions · ' + account.submissions.length,'#submissions'),

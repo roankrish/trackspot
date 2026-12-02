@@ -13,7 +13,8 @@ import sqlite3
 import time
 
 from scoring import (
-    CATEGORIES, DISCIPLINES, EVENTS, LEVELS, academic_index, disciplines, mark, number, program_fit,
+    CATEGORIES, DISCIPLINES, EVENTS, LEVELS, academic_index, disciplines, mark, number,
+    program_fit, program_for_category, standards_by_category,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -146,9 +147,17 @@ def dashboard(db, user):
     data = json.loads(user['data'])
     result = {'role': user['role'], 'data': data, 'submissions': []}
     athlete = user['role'] == 'athlete'
+    if not athlete:
+        data['standards'] = standards_by_category(data)
     if athlete:
         programs = db.execute("SELECT id, data FROM users WHERE role = 'coach' ORDER BY id").fetchall()
-        result['programs'] = [{'id': row['id'], **json.loads(row['data'])} for row in programs]
+        result['programs'] = []
+        for row in programs:
+            program = json.loads(row['data'])
+            listed = program_for_category(program, data['category']) or program
+            result['programs'].append({'id': row['id'], **{
+                key: listed[key] for key in ('name', 'category', 'level', 'events', 'scores')
+            }})
         result['academic'] = academic_index(data)
         rows = db.execute('SELECT s.*, u.data other FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
@@ -160,9 +169,10 @@ def dashboard(db, user):
             result['roster'].setdefault(member['athlete'], []).append(member['season'])
         for row in db.execute("SELECT id, data FROM users WHERE role = 'athlete'"):
             profile = json.loads(row['data'])
-            if profile['discover'] and profile['category'] == data['category']:
+            program = program_for_category(data, profile['category'])
+            if profile['discover'] and program is not None:
                 item = {'id': row['id'], **project(profile)}
-                fit = discovery_fit(profile, data)
+                fit = discovery_fit(profile, program)
                 if fit is not None:
                     item['scores']['overall'] = fit
                 result['athletes'].append(item)
@@ -172,7 +182,8 @@ def dashboard(db, user):
     for row in rows:
         other = json.loads(row['other'])
         profile, program = (data, other) if athlete else (other, data)
-        score, status = program_fit(profile, program)
+        matching_program = program_for_category(program, profile['category'])
+        score, status = program_fit(profile, matching_program or program)
         item = {'id': row['coach' if athlete else 'athlete'], 'created': row['created'],
                 'review': row['review'], 'status': status,
                 'level': program['level']}
@@ -181,8 +192,8 @@ def dashboard(db, user):
         else:
             item.update(project(profile))
             item['scores']['overall'] = score
-            if 'marks' in item['details']:
-                event_score, _ = program_fit(profile, {**program, 'scores': {}})
+            if 'marks' in item['details'] and matching_program is not None:
+                event_score, _ = program_fit(profile, {**matching_program, 'scores': {}})
                 item['scores']['athletic'] = event_score
         result['submissions'].append(item)
     return result
@@ -239,6 +250,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Invalid request size.')
             data = json.loads(self.rfile.read(length))
             with closing(connect()) as db, db:
+                if self.path == '/api/save':
+                    db.execute('BEGIN IMMEDIATE')
                 user, token = self.identity(db)
                 cookie = self.mutate(db, user, token, data)
             self.reply(200, {'ok': True}, cookie=cookie)
@@ -279,8 +292,16 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('DELETE FROM sessions WHERE token = ?', (token,))
             return 'session=; Max-Age=0'
         if action == 'save':
-            profile = save_profile(data) if role == 'athlete' else save_program(data)
-            db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(profile), uid))
+            if role == 'athlete':
+                saved = save_profile(data)
+            else:
+                saved = save_program(data)
+                previous = json.loads(user['data'])
+                standards = standards_by_category(previous)
+                standards.update(standards_by_category(saved))
+                default_category = previous['category']
+                saved.update(standards[default_category], category=default_category, standards=standards)
+            db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(saved), uid))
         elif action in ('submit', 'withdraw') and role == 'athlete':
             coach = data['id']
             if action == 'withdraw':
