@@ -12,7 +12,9 @@ import secrets
 import sqlite3
 import time
 
-from scoring import CATEGORIES, EVENTS, LEVELS, academic_index, disciplines, mark, number, program_fit
+from scoring import (
+    CATEGORIES, DISCIPLINES, EVENTS, LEVELS, academic_index, disciplines, mark, number, program_fit,
+)
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'tracker.sqlite3'
@@ -219,7 +221,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/api/state':
             with closing(connect()) as db:
                 user, _ = self.identity(db)
-                self.reply(200, {'events': EVENTS, 'levels': LEVELS, 'categories': CATEGORIES,
+                self.reply(200, {'events': EVENTS, 'disciplines': DISCIPLINES,
+                                 'levels': LEVELS, 'categories': CATEGORIES,
                                  'demo': DEMO,
                                  'account': dashboard(db, user) if user else None})
         else:
