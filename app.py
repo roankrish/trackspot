@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
 from scoring import (
     CATEGORIES, DISCIPLINES, EVENTS, LEVELS, academic_index, disciplines, mark, number,
@@ -78,6 +79,17 @@ def optional(value, low, high, integer=False):
     return int(result) if integer else result
 
 
+def sharing_preferences(profile):
+    legacy = profile.get('visible', [])
+    preferences = {}
+    for audience in ('search', 'application'):
+        selected = profile.get(audience + '_visible', legacy)
+        if not isinstance(selected, list):
+            raise ValueError('Choose the information to share for each audience.')
+        preferences[audience + '_visible'] = [field for field in FIELDS if field in selected]
+    return preferences
+
+
 def save_profile(data):
     return {
         'name': clean(data['name'], 80, True),
@@ -90,7 +102,7 @@ def save_profile(data):
         'act': optional(data.get('act'), 1, 36, True),
         'contact': clean(data.get('contact', ''), 120),
         'discover': data.get('discover') is True,
-        'visible': [field for field in FIELDS if field in data.get('visible', [])],
+        **sharing_preferences(data),
     }
 
 
@@ -104,6 +116,28 @@ def save_program(data):
         'scores': {option(key, ('academic', 'overall')): number(value, 0, 100)
                    for key, value in data['scores'].items() if value not in ('', None)},
         'margin': number(data.get('margin', 10), 0, 100),
+    }
+
+
+def program_page(program):
+    return {
+        'name': program['name'],
+        'level': program['level'],
+        **{key: program.get('page', {}).get(key, '') for key in ('location', 'description', 'website')},
+    }
+
+
+def save_program_page(data):
+    website = clean(data.get('website', ''), 300)
+    if website:
+        url = urlsplit(website)
+        if (url.scheme not in ('http', 'https') or not url.hostname or url.username is not None
+                or any(c.isspace() or ord(c) < 32 or c == chr(92) for c in website)):
+            raise ValueError('Enter a full website URL beginning with https:// or http://.')
+    return {
+        'location': clean(data.get('location', ''), 120),
+        'description': clean(data.get('description', ''), 3000),
+        'website': website,
     }
 
 
@@ -122,8 +156,7 @@ def create_account(db, email, password, role, data):
     return cursor.lastrowid
 
 
-def project(profile):
-    allowed = set(profile['visible'])
+def project(profile, allowed):
     return {'name': profile['name'], 'category': profile['category'],
             'disciplines': disciplines(profile['marks']) if 'marks' in allowed else [],
             'details': {key: profile[key] for key in ('marks', 'gpa', 'sat', 'act', 'contact')
@@ -131,16 +164,10 @@ def project(profile):
             'scores': {'academic': academic_index(profile)} if 'academic' in allowed else {}}
 
 
-def discovery_fit(profile, program):
-    allowed = set(profile['visible'])
-    if 'overall' not in allowed:
-        return None
-    if program['events'] and 'marks' not in allowed:
-        return None
-    if 'academic' in program['scores'] and 'academic' not in allowed:
-        return None
-    score, _ = program_fit(profile, program)
-    return score
+def can_share_fit(program, allowed):
+    return ('overall' in allowed
+            and (not program['events'] or 'marks' in allowed)
+            and ('academic' not in program['scores'] or 'academic' in allowed))
 
 
 def dashboard(db, user):
@@ -150,14 +177,12 @@ def dashboard(db, user):
     if not athlete:
         data['standards'] = standards_by_category(data)
     if athlete:
+        data.update(sharing_preferences(data))
+        data.pop('visible', None)
         programs = db.execute("SELECT id, data FROM users WHERE role = 'coach' ORDER BY id").fetchall()
-        result['programs'] = []
-        for row in programs:
-            program = json.loads(row['data'])
-            listed = program_for_category(program, data['category']) or program
-            result['programs'].append({'id': row['id'], **{
-                key: listed[key] for key in ('name', 'category', 'level', 'events', 'scores')
-            }})
+        result['programs'] = [
+            {'id': row['id'], **program_page(json.loads(row['data']))} for row in programs
+        ]
         result['academic'] = academic_index(data)
         rows = db.execute('SELECT s.*, u.data other FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
@@ -171,10 +196,12 @@ def dashboard(db, user):
             profile = json.loads(row['data'])
             program = program_for_category(data, profile['category'])
             if profile['discover'] and program is not None:
-                item = {'id': row['id'], **project(profile)}
-                fit = discovery_fit(profile, program)
-                if fit is not None:
-                    item['scores']['overall'] = fit
+                allowed = sharing_preferences(profile)['search_visible']
+                item = {'id': row['id'], **project(profile, allowed)}
+                if can_share_fit(program, allowed):
+                    fit, _ = program_fit(profile, program)
+                    if fit is not None:
+                        item['scores']['overall'] = fit
                 result['athletes'].append(item)
         result['athletes'].sort(key=lambda item: item['scores'].get('overall', -1), reverse=True)
         rows = db.execute('SELECT s.*, u.data other FROM submissions s JOIN users u ON u.id = s.athlete '
@@ -182,17 +209,19 @@ def dashboard(db, user):
     for row in rows:
         other = json.loads(row['other'])
         profile, program = (data, other) if athlete else (other, data)
-        matching_program = program_for_category(program, profile['category'])
-        score, status = program_fit(profile, matching_program or program)
         item = {'id': row['coach' if athlete else 'athlete'], 'created': row['created'],
-                'review': row['review'], 'status': status,
-                'level': program['level']}
+                'review': row['review'], 'level': program['level']}
         if athlete:
             item['name'] = program['name']
         else:
-            item.update(project(profile))
-            item['scores']['overall'] = score
-            if 'marks' in item['details'] and matching_program is not None:
+            matching_program = program_for_category(program, profile['category'])
+            allowed = sharing_preferences(profile)['application_visible']
+            item.update(project(profile, allowed))
+            if matching_program is not None and can_share_fit(matching_program, allowed):
+                score, status = program_fit(profile, matching_program)
+                item['scores']['overall'] = score
+                item['status'] = status
+            if 'marks' in allowed and matching_program is not None:
                 event_score, _ = program_fit(profile, {**matching_program, 'scores': {}})
                 item['scores']['athletic'] = event_score
         result['submissions'].append(item)
@@ -250,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Invalid request size.')
             data = json.loads(self.rfile.read(length))
             with closing(connect()) as db, db:
-                if self.path == '/api/save':
+                if self.path in ('/api/save', '/api/save-program-page'):
                     db.execute('BEGIN IMMEDIATE')
                 user, token = self.identity(db)
                 cookie = self.mutate(db, user, token, data)
@@ -291,17 +320,19 @@ class Handler(BaseHTTPRequestHandler):
         if action == 'logout':
             db.execute('DELETE FROM sessions WHERE token = ?', (token,))
             return 'session=; Max-Age=0'
-        if action == 'save':
-            if role == 'athlete':
-                saved = save_profile(data)
+        if action in ('save', 'save-program-page') and role == 'coach':
+            saved = json.loads(user['data'])
+            if action == 'save-program-page':
+                saved.update(name=clean(data['name'], 100, True), level=option(data['level'], LEVELS),
+                             page=save_program_page(data))
             else:
-                saved = save_program(data)
-                previous = json.loads(user['data'])
-                standards = standards_by_category(previous)
-                standards.update(standards_by_category(saved))
-                default_category = previous['category']
-                saved.update(standards[default_category], category=default_category, standards=standards)
+                updated = save_program({**data, 'name': saved['name'], 'level': saved['level']})
+                standards = standards_by_category(saved)
+                standards.update(standards_by_category(updated))
+                saved.update(standards[saved['category']], standards=standards)
             db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(saved), uid))
+        elif action == 'save' and role == 'athlete':
+            db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(save_profile(data)), uid))
         elif action in ('submit', 'withdraw') and role == 'athlete':
             coach = data['id']
             if action == 'withdraw':
