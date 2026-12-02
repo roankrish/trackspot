@@ -3,13 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Recruit Tracker | Track &amp; Field</title>
+<meta name="color-scheme" content="light dark">
+<title>TrackSpot | Track &amp; Field Recruiting</title>
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
 </head>
 <body>
-<header><div class="wrap brand"><span class="logo" aria-hidden="true">≋</span><span>Recruit Tracker<small>TRACK &amp; FIELD</small></span></div></header>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="#" aria-label="TrackSpot home">
+      <img class="logo-light" src="/logo-light.png" alt="TrackSpot" width="160">
+      <img class="logo-dark" src="/logo-dark.png" alt="" width="160">
+    </a>
+    <nav id="navigation" aria-label="Main navigation"></nav>
+    <button id="theme-toggle" type="button" class="theme-toggle" aria-label="Dark mode" aria-pressed="false">
+      <span aria-hidden="true">◐</span>
+    </button>
+  </div>
+</header>
 <div class="wrap notice" id="notice" role="status"></div>
-<main class="wrap" id="app" aria-busy="true"><p>Loading tracker…</p></main>
+<main class="wrap" id="app" aria-busy="true"><p>Loading TrackSpot…</p></main>
 </body>
 </html>

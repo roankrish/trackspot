@@ -42,6 +42,11 @@ def initialize():
           created TEXT DEFAULT CURRENT_TIMESTAMP, review TEXT DEFAULT 'Submitted',
           PRIMARY KEY (athlete, coach)
         );
+        CREATE TABLE IF NOT EXISTS roster (
+          athlete INTEGER NOT NULL, coach INTEGER NOT NULL, season INTEGER NOT NULL,
+          PRIMARY KEY (athlete, coach, season),
+          FOREIGN KEY (athlete, coach) REFERENCES submissions(athlete, coach) ON DELETE CASCADE
+        );
         """)
 
 
@@ -147,6 +152,10 @@ def dashboard(db, user):
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
     else:
         result['athletes'] = []
+        result['roster'] = {}
+        for member in db.execute('SELECT athlete, season FROM roster WHERE coach = ? ORDER BY season',
+                                 (user['id'],)):
+            result['roster'].setdefault(member['athlete'], []).append(member['season'])
         for row in db.execute("SELECT id, data FROM users WHERE role = 'athlete'"):
             profile = json.loads(row['data'])
             if profile['discover'] and profile['category'] == data['category']:
@@ -170,6 +179,9 @@ def dashboard(db, user):
         else:
             item.update(project(profile))
             item['scores']['overall'] = score
+            if 'marks' in item['details']:
+                event_score, _ = program_fit(profile, {**program, 'scores': {}})
+                item['scores']['athletic'] = event_score
         result['submissions'].append(item)
     return result
 
@@ -197,10 +209,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         assets = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
-                  '/style.css': ('style.css', 'text/css')}
+                  '/style.css': ('style.css', 'text/css'), '/theme.js': ('theme.js', 'text/javascript'),
+                  '/logo-light.png': ('logo-light.png', 'image/png'),
+                  '/logo-dark.png': ('logo-dark.png', 'image/png'),
+                  '/track-hero.jpg': ('track-hero.jpg', 'image/jpeg')}
         if self.path in assets:
             name, content = assets[self.path]
-            self.reply(200, (ROOT / 'static' / name).read_bytes(), content + '; charset=utf-8')
+            self.reply(200, (ROOT / 'static' / name).read_bytes(), content)
         elif self.path == '/api/state':
             with closing(connect()) as db:
                 user, _ = self.identity(db)
@@ -272,6 +287,20 @@ class Handler(BaseHTTPRequestHandler):
                                     "SELECT ?, id FROM users WHERE id = ? AND role = 'coach'", (uid, coach))
                 if cursor.rowcount == 0:
                     raise ValueError('Program unavailable or already submitted.')
+        elif action in ('roster-add', 'roster-remove') and role == 'coach':
+            season = optional(data['season'], 1900, 9999, integer=True)
+            if season is None:
+                raise ValueError('Enter a season year.')
+            athlete = data['id']
+            if action == 'roster-add':
+                cursor = db.execute('INSERT OR IGNORE INTO roster(athlete, coach, season) '
+                                    'SELECT athlete, coach, ? FROM submissions WHERE athlete = ? AND coach = ?',
+                                    (season, athlete, uid))
+                if not cursor.rowcount:
+                    raise ValueError('Submission unavailable or already on the roster for that season.')
+            else:
+                db.execute('DELETE FROM roster WHERE athlete = ? AND coach = ? AND season = ?',
+                           (athlete, uid, season))
         elif action == 'review' and role == 'coach':
             status = option(data['review'], ('Submitted', 'In review', 'Interested', 'Closed'))
             db.execute('UPDATE submissions SET review = ? WHERE athlete = ? AND coach = ?',
