@@ -1,4 +1,4 @@
-# Recruit Tracker
+# TrackSpot
 
 A local track and field recruiting prototype with separate athlete and coach dashboards. It uses Python's standard library, SQLite, and plain HTML, CSS, and JavaScript.
 
