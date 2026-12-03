@@ -211,7 +211,10 @@ textarea { resize: vertical; }
 .applicant-row { grid-template-columns: minmax(0,1fr) minmax(0,1.5fr) auto; }
 .recruit-name { overflow-wrap: anywhere; padding-left: .3rem; }
 .recruit-name a { display: block; }
-.recruit-name small { display: block; margin-top: .2rem; }
+.applicant-row .recruit-name {
+  display: grid; grid-template-columns: 1.45rem minmax(0,1fr); gap: .5rem; align-items: center;
+}
+.applicant-row .recruit-name a { grid-column: 2; }
 .disciplines .tag { margin-bottom: .15rem; }
 .recruit-marks { display: flex; flex-wrap: wrap; gap: .3rem; font-size: .9rem; }
 .recruit-marks .tag { margin: 0; }
@@ -233,7 +236,52 @@ textarea { resize: vertical; }
 [data-theme="dark"] .standards a { color: var(--teal); }
 [data-theme="dark"] .standard { background: var(--input); border-color: var(--line); }
 
-.profile-actions { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); gap: 1rem; margin-top: 1.3rem; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
+.profile-back { display: inline-block; margin-bottom: .65rem; font-size: .9rem; }
+.recruit-profile { display: grid; gap: clamp(1.25rem,3vw,2rem); }
+.profile-header { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+.profile-identity { flex: 1 1 12rem; min-width: 0; }
+.profile-header h2 { margin: 0 0 .55rem; font-size: clamp(1.45rem,3.5vw,2.1rem); }
+.profile-tags { display: flex; flex-wrap: wrap; gap: .35rem; }
+.profile-tags .tag { margin: 0; }
+.profile-meta { display: flex; align-items: center; gap: .55rem; }
+.profile-season { display: grid; text-align: center; padding: .35rem .8rem; border: 1px solid var(--line); border-radius: 10px; }
+.profile-season small { font-size: .72rem; }
+.profile-season strong { font-variant-numeric: tabular-nums; }
+.review-indicator {
+  position: relative; display: inline-grid; place-items: center; width: 1.45rem; height: 1.45rem;
+  border-radius: 50%; border: 1px solid currentColor; background: var(--danger-bg); color: var(--danger);
+  font-weight: 800; cursor: help;
+}
+.review-tooltip {
+  position: absolute; z-index: 2; inset-block-start: calc(100% + .4rem); inset-inline-start: 0;
+  width: max-content; padding: .25rem .5rem; border-radius: 6px; background: var(--ink); color: var(--surface);
+  visibility: hidden; pointer-events: none; font-size: .75rem; font-weight: 650;
+}
+.review-indicator:is(:hover,:focus-visible) .review-tooltip { visibility: visible; }
+.profile-meta .review-tooltip { inset-inline: auto 0; }
+.profile-summary { display: grid; grid-template-columns: 1fr 1fr minmax(9rem,.75fr); gap: .75rem; }
+.profile-score {
+  display: flex; flex-wrap: wrap; gap: .2rem .75rem; justify-content: space-between; align-items: center;
+  padding: .85rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--input); font-weight: 650;
+}
+.profile-score strong { color: var(--teal); font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.profile-score.academic strong { color: var(--academic); }
+.profile-info { padding: 1rem; border: 1px solid var(--line); border-radius: 10px; }
+.profile-info:not([hidden]) { display: grid; gap: .85rem; }
+.profile-info .profile-score { width: fit-content; }
+.profile-info > :last-child, .profile-contact > :last-child { margin-bottom: 0; }
+.profile-facts { display: grid; gap: .4rem; margin: 0; }
+.profile-fact { display: grid; grid-template-columns: minmax(7rem,11rem) minmax(0,1fr); gap: .25rem .75rem; }
+.profile-fact dt { color: var(--muted); }
+.profile-fact dd { margin: 0; overflow-wrap: anywhere; }
+.profile-actions { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem 1.5rem; }
+.profile-actions form { display: flex; flex: 0 1 26rem; align-items: end; flex-wrap: wrap; gap: .6rem; }
+.profile-actions form label { flex: 1 1 10rem; }
+.profile-actions p { margin-bottom: .55rem; }
 
 @media (max-width: 700px) {
   .wrap { width: calc(100% - 2rem); }
@@ -249,6 +297,12 @@ textarea { resize: vertical; }
   .applicant-row .disciplines { grid-column: 1; }
   .applicant-row .recruit-scores { grid-column: 2; grid-row: 1 / span 2; }
   .recruit-row button { justify-self: start; }
+}
+
+@media (max-width: 560px) {
+  .profile-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .profile-summary button { grid-column: 1 / -1; }
+  .profile-fact { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 420px) {

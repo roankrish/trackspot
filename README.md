@@ -8,6 +8,8 @@ From this folder, run `python3 app.py --demo` (Python 3.10 or newer), then open 
 
 Ridgeline comes with 96 fictional applicants and 56 team members across three seasons. Open **Submissions** or **My Team** to try the season, discipline, and sort controls. Demo restarts preserve review updates and roster edits.
 
+To try the offer flow, set the demo athlete's expected team season and submit to Ridgeline. Sign in as the demo coach, open the application, and set its status to **Offered**. After the athlete accepts in **Submissions**, the coach can add them to the roster for the accepted season.
+
 Demo data lives in `demo.sqlite3`. A normal run uses `tracker.sqlite3`. Both files are ignored by Git. Use fictional information in demo mode.
 
 ## Try your own local setup

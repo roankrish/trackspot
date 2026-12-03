@@ -7,8 +7,9 @@ const brand = document.querySelector('.brand');
 const themeToggle = document.querySelector('#theme-toggle');
 const currentYear = new Date().getFullYear();
 const labels = {academic:'Academic index', overall:'Program recruit score',
-  athletic:'Athletic fit', marks:'Event marks', gpa:'GPA', sat:'SAT', act:'ACT', contact:'Contact information'};
-const statusOptions = ['Submitted', 'In review', 'Interested', 'Closed'];
+  athletic:'Athletic fit', marks:'Event marks', gpa:'GPA', sat:'SAT', act:'ACT', contact:'Contact information',
+  background:'Athlete background'};
+const statusOptions = ['Submitted', 'Interested', 'Closed', 'Offered'];
 let state, mode = 'athlete', standardsCategory;
 
 function el(tag, attrs = {}, ...children) {
@@ -178,13 +179,22 @@ function athleteProfile(account) {
     div('fields',field('Unweighted GPA (4.0 scale)',input('gpa',formatGpa(d.gpa),{type:'number',min:0,max:4,step:.01})),
       field('SAT (optional)',input('sat',d.sat,{type:'number',min:400,max:1600})),
       field('ACT (optional)',input('act',d.act,{type:'number',min:1,max:36}))),
-    field('Optional recruiting contact',input('contact',d.contact,{maxlength:120})),
+    el('fieldset',{},el('legend',{},'Recruiting details'),
+      div('fields',
+        field('High school',input('high_school',d.high_school,{maxlength:120})),
+        field('Club team',input('club_team',d.club_team,{maxlength:120})),
+        field('Hometown',input('hometown',d.hometown,{maxlength:120})),
+        field('Graduation year',input('graduation_year',d.graduation_year,{type:'number',min:1900,max:9999})),
+        field('Expected team season',input('expected_season',d.expected_season,{type:'number',min:1900,max:9999})))),
+    el('fieldset',{},el('legend',{},'Optional recruiting contact'),
+      div('fields',field('Email or other contact',input('contact',d.contact,{maxlength:120})),
+        field('Phone number',input('phone',d.phone,{type:'tel',maxlength:40})))),
     sharingFields('search_visible','Coach search',
       'When listed, coaches who recruit your category can see your display name, category, and the information you select here.',
       d.search_visible,el('label',{class:'check block'},input('discover','yes',{type:'checkbox',checked:d.discover}),
         'List me in coach search')),
     sharingFields('application_visible','Submitted applications',
-      'Coaches at programs you apply to can see your display name, category, and the information you select here. Changes apply to existing applications.',
+      'Programs you apply to can see your display name, category, expected team season, and the information you select here. Changes apply to existing applications.',
       d.application_visible),
     el('p',{class:'muted'},'Sharing event marks also shares event groups and can show athletic fit on an application. Sharing your program recruit score requires sharing any marks or academic index the program uses to calculate it.'),
     submit('Save profile')))];
@@ -235,7 +245,7 @@ function metrics(item) {
   for (const [key,value] of Object.entries(item.details || {})) {
     if (key === 'marks') {
       parts.push(...Object.entries(value).map(([event,mark]) => eventBadge(event,mark)));
-    } else if (value !== null && value !== '') {
+    } else if (labels[key] && value != null && value !== '') {
       parts.push(el('p',{class:'detail'},labels[key] + ' · ' + (key === 'gpa' ? formatGpa(value) : value)));
     }
   }
@@ -245,28 +255,85 @@ function profileLink(item, source) {
   return link(item.name,'#athlete/' + source + '/' + item.id);
 }
 
+function reviewIndicator() {
+  return el('span',{class:'review-indicator',tabindex:0},el('span',{'aria-hidden':'true'},'!'),
+    el('span',{class:'visually-hidden'},'Needs review'),
+    el('span',{class:'review-tooltip','aria-hidden':'true'},'needs review'));
+}
+
 function reviewForm(item) {
-  return form(data => send('review',{...data,id:item.id},'Review status saved.'),
-    field('Review status',select('review',statusOptions,item.review)),submit('Update status'));
+  const status = select('review',statusOptions,item.review);
+  if (!statusOptions.includes(item.review)) {
+    status.prepend(el('option',{value:item.review,disabled:true},item.review));
+    status.value = item.review;
+  }
+  const confirm = submit('Confirm');
+  confirm.disabled = true;
+  status.addEventListener('change',() => {confirm.disabled = status.value === item.review;});
+  return form(data => send('review',{...data,id:item.id},'Review status saved.'),field('Status',status),confirm);
+}
+
+function profileFacts(details, fields) {
+  return Object.entries(fields).flatMap(([key,label]) => {
+    const value = details[key];
+    return value == null || value === '' ? [] : [div('profile-fact',el('dt',{},label),
+      el('dd',{},key === 'gpa' ? formatGpa(value) : value))];
+  });
+}
+
+function profileScore(key, score) {
+  return div('profile-score ' + key,el('span',{},labels[key]),
+    el('strong',{},score == null ? '—' : score));
 }
 
 function coachProfile(account, source, id) {
   const submitted = account.submissions.find(item => item.id === id);
-  const discovered = account.athletes.find(item => item.id === id);
-  const item = source === 'search' ? discovered : submitted;
-  const back = el('a',{href:'#' + source},source === 'search' ? 'Back to athlete search' : source === 'team' ? 'Back to My Team' : 'Back to submissions');
-  if (!item) return div('card',back,el('h2',{},'Profile unavailable'));
-  const details = metrics(item);
-  const applicationView = source !== 'search' && submitted;
-  const rosterForm = applicationView && form(data => send('roster-add',{id,season:data.season},'Added to My Team.'),
-    field('Season',input('season',currentYear,{type:'number',min:1900,max:9999,required:true})),
-    submit('Add to My Team'));
-  return div('card',back,el('h2',{},item.name),badge(item.category),
-    applicationView ? [item.status ? badge(item.status) : null,badge(item.review)] : [],
-    source === 'search' && submitted ? link('View submitted application','#athlete/submissions/' + id) : null,
-    el('section',{class:'section','aria-label':'Shared profile details'},
-      details.length ? details : el('p',{class:'muted'},'No metrics shared.')),
-    applicationView ? div('profile-actions',reviewForm(item),rosterForm) : null);
+  const applicationView = source !== 'search';
+  const item = applicationView ? submitted : account.athletes.find(athlete => athlete.id === id);
+  const back = link(source === 'search' ? 'Back to athlete search' : source === 'team' ? 'Back to My Team' : 'Back to submissions',
+    '#' + source,{class:'profile-back'});
+  const title = heading('Athlete profile');
+  if (!item) return [back,title,div('card',el('h2',{},'Profile unavailable'))];
+
+  const seasons = account.roster[id] ?? [];
+  const season = (source === 'team' ? seasons[0] : item.season) ?? seasons[0];
+  const accepted = item.accepted_season != null;
+  const onRoster = accepted && seasons.includes(item.accepted_season);
+  const contacts = profileFacts(item.details,{contact:'Email or other contact',phone:'Phone number'});
+  const background = profileFacts(item.details,{
+    high_school:'High school',club_team:'Club team',hometown:'Hometown',graduation_year:'Graduation year',
+    gpa:labels.gpa,sat:labels.sat,act:labels.act,
+  });
+  const marks = Object.entries(item.details.marks ?? {}).map(([event,mark]) => eventBadge(event,mark));
+  const moreInfo = el('section',{id:'profile-info',class:'profile-info',hidden:true,'aria-label':'More athlete information'},
+    background.length ? el('dl',{class:'profile-facts'},background) : null,
+    marks.length ? div('profile-marks',el('h3',{},'Event marks'),marks) : null,
+    item.scores.overall != null ? profileScore('overall',item.scores.overall) : null,
+    item.status ? div('profile-screening',el('h3',{},'Screening'),badge(item.status)) : null,
+    !background.length && !marks.length && item.scores.overall == null && !item.status
+      ? el('p',{class:'muted'},'No additional details shared.') : null);
+  const toggle = button('More Info',() => {
+    const open = moreInfo.hidden;
+    moreInfo.hidden = !open;
+    toggle.setAttribute('aria-expanded',String(open));
+    toggle.textContent = open ? 'Less Info' : 'More Info';
+  },{'aria-controls':moreInfo.id,'aria-expanded':'false'});
+  return [back,title,div('card recruit-profile',
+    div('profile-header',
+      div('profile-identity',el('h2',{},item.name),
+        div('profile-tags',badge(item.category),item.disciplines.map(disciplineBadge))),
+      applicationView ? div('profile-meta',
+        div('profile-season',el('small',{},'Team season'),el('strong',{},season ?? '—')),
+        item.needs_review ? reviewIndicator() : null) : null),
+    div('profile-summary',profileScore('academic',item.scores.academic),profileScore('athletic',item.scores.athletic),toggle),
+    moreInfo,
+    el('section',{class:'profile-contact','aria-labelledby':'profile-contact-heading'},
+      el('h3',{id:'profile-contact-heading'},'Contact Info'),
+      contacts.length ? el('dl',{class:'profile-facts'},contacts) : el('p',{class:'muted'},'No contact information shared.')),
+    applicationView ? div('profile-actions',reviewForm(item),
+      accepted && !onRoster ? button('Add to My Team',() => send('roster-add',{id},'Added to My Team.'),{class:'primary'}) : null,
+      onRoster ? el('p',{class:'muted'},'On your ' + item.accepted_season + ' roster') : null)
+      : submitted ? link('View submitted application','#athlete/submissions/' + id) : null)];
 }
 
 function programPageEditor(program) {
@@ -404,8 +471,8 @@ function coachList(account, team) {
     list.replaceChildren(...visible.map(item => {
       const marks = Object.entries(item.details.marks || {}).map(([event,value]) => eventBadge(event,value));
       return el('li',{class:team ? 'recruit-row' : 'recruit-row applicant-row'},
-        div('recruit-name',profileLink(item,team ? 'team' : 'submissions'),
-          team ? null : el('small',{},item.review)),
+        div('recruit-name',!team && item.needs_review ? reviewIndicator() : null,
+          profileLink(item,team ? 'team' : 'submissions')),
         div('disciplines',item.disciplines.length ? item.disciplines.map(disciplineBadge) : badge('Unlisted')),
         team ? div('recruit-marks',marks.length ? marks : el('small',{},'No shared marks'))
              : div('recruit-scores',fitGauge('athletic','Athletic fit',item.scores.athletic),
@@ -434,8 +501,13 @@ function coachList(account, team) {
 function submissions(account) {
   if (!account.submissions.length) return div('card',el('p',{},'No submissions yet.'));
   return account.submissions.map(item => div('card',el('h3',{},item.name),
-    badge(item.level),badge(item.review),
-    div('section',button('Withdraw submission',() => {
+    badge(item.level),badge(item.accepted_season != null ? 'Offer accepted' : item.review),
+    item.accepted_season != null ? el('p',{},'Team season · ' + item.accepted_season) : null,
+    div('section actions',
+      item.review === 'Offered' && item.accepted_season == null ? (item.season != null
+        ? button('Accept offer for ' + item.season,() => send('accept-offer',{id:item.id},'Offer accepted.'),{class:'primary'})
+        : link('Set your expected team season','#profile')) : null,
+      button('Withdraw submission',() => {
       if (window.confirm('Withdraw your submission to ' + item.name + '?')) {
         send('withdraw',{id:item.id},'Submission withdrawn.');
       }
@@ -490,7 +562,7 @@ function render() {
     profile:() => [heading(account.data.name,'Athlete dashboard'),athleteProfile(account)],
     programs:() => [heading('Programs'),directory(account,false)],
   };
-  const view = route ? [heading('Athlete profile'),coachProfile(account,route[1],Number(route[2]))]
+  const view = route ? coachProfile(account,route[1],Number(route[2]))
     : programRoute ? collegeProfile(account,Number(programRoute[1])) : content[page]();
   app.replaceChildren(...view.flat(2));
 }
@@ -499,9 +571,11 @@ function refresh() {
 }
 window.addEventListener('hashchange',() => {
   say('');
-  if (state) render();
-  else refresh();
-  if (location.hash !== '#about') window.scrollTo(0,0);
+  const hash = location.hash;
+  const submissionsView = hash === '#submissions' || /^#athlete\/(submissions|team)\//.test(hash);
+  if (!state || (state.account?.role === 'coach' && submissionsView)) refresh();
+  else render();
+  if (hash !== '#about') window.scrollTo(0,0);
 });
 window.addEventListener('scroll',updateBrand,{passive:true});
 function dismissAccountMenu(event) {

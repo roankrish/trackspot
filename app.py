@@ -22,8 +22,9 @@ from scoring import (
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'tracker.sqlite3'
 DEMO = False
-FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall')
-REVIEW_STATUSES = ('Submitted', 'In review', 'Interested', 'Closed')
+FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall', 'background')
+REVIEW_STATUSES = ('Submitted', 'Interested', 'Closed', 'Offered')
+BACKGROUND_FIELDS = ('high_school', 'club_team', 'hometown', 'graduation_year')
 
 
 def connect():
@@ -46,6 +47,7 @@ def initialize():
         CREATE TABLE IF NOT EXISTS submissions (
           athlete INTEGER REFERENCES users(id), coach INTEGER REFERENCES users(id),
           created TEXT DEFAULT CURRENT_TIMESTAMP, review TEXT DEFAULT 'Submitted',
+          accepted_season INTEGER, needs_review INTEGER NOT NULL DEFAULT 1,
           PRIMARY KEY (athlete, coach)
         );
         CREATE TABLE IF NOT EXISTS roster (
@@ -54,6 +56,13 @@ def initialize():
           FOREIGN KEY (athlete, coach) REFERENCES submissions(athlete, coach) ON DELETE CASCADE
         );
         """)
+        db.execute('BEGIN IMMEDIATE')
+        columns = {column['name'] for column in db.execute('PRAGMA table_info(submissions)')}
+        if 'accepted_season' not in columns:
+            db.execute('ALTER TABLE submissions ADD COLUMN accepted_season INTEGER')
+        if 'needs_review' not in columns:
+            db.execute('ALTER TABLE submissions ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 1')
+            db.execute("UPDATE submissions SET needs_review = 0 WHERE review <> 'Submitted' AND accepted_season IS NULL")
 
 
 def password_hash(password, salt):
@@ -103,6 +112,12 @@ def save_profile(data):
         'sat': optional(data.get('sat'), 400, 1600, True),
         'act': optional(data.get('act'), 1, 36, True),
         'contact': clean(data.get('contact', ''), 120),
+        'phone': clean(data.get('phone', ''), 40),
+        'high_school': clean(data.get('high_school', ''), 120),
+        'club_team': clean(data.get('club_team', ''), 120),
+        'hometown': clean(data.get('hometown', ''), 120),
+        'graduation_year': optional(data.get('graduation_year'), 1900, 9999, True),
+        'expected_season': optional(data.get('expected_season'), 1900, 9999, True),
         'discover': data.get('discover') is True,
         **sharing_preferences(data),
     }
@@ -159,10 +174,14 @@ def create_account(db, email, password, role, data):
 
 
 def project(profile, allowed):
+    details = {key: profile.get(key) for key in ('marks', 'gpa', 'sat', 'act', 'contact') if key in allowed}
+    if 'contact' in allowed:
+        details['phone'] = profile.get('phone')
+    if 'background' in allowed:
+        details.update({key: profile.get(key) for key in BACKGROUND_FIELDS})
     return {'name': profile['name'], 'category': profile['category'],
             'disciplines': disciplines(profile['marks']) if 'marks' in allowed else [],
-            'details': {key: profile[key] for key in ('marks', 'gpa', 'sat', 'act', 'contact')
-                        if key in allowed},
+            'details': details,
             'scores': {'academic': academic_index(profile)} if 'academic' in allowed else {}}
 
 
@@ -212,13 +231,16 @@ def dashboard(db, user):
         other = json.loads(row['other'])
         profile, program = (data, other) if athlete else (other, data)
         item = {'id': row['coach' if athlete else 'athlete'], 'created': row['created'],
-                'review': row['review'], 'level': program['level']}
+                'review': row['review'], 'level': program['level'],
+                'accepted_season': row['accepted_season'],
+                'season': row['accepted_season'] or profile.get('expected_season')}
         if athlete:
             item['name'] = program['name']
         else:
             matching_program = program_for_category(program, profile['category'])
             allowed = sharing_preferences(profile)['application_visible']
             item.update(project(profile, allowed))
+            item['needs_review'] = bool(row['needs_review'])
             if matching_program is not None and can_share_fit(matching_program, allowed):
                 score, status = program_fit(profile, matching_program)
                 item['scores']['overall'] = score
@@ -281,7 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Invalid request size.')
             data = json.loads(self.rfile.read(length))
             with closing(connect()) as db, db:
-                if self.path in ('/api/save', '/api/save-program-page'):
+                if self.path in ('/api/save', '/api/save-program-page', '/api/review', '/api/accept-offer', '/api/roster-add'):
                     db.execute('BEGIN IMMEDIATE')
                 user, token = self.identity(db)
                 cookie = self.mutate(db, user, token, data)
@@ -334,7 +356,10 @@ class Handler(BaseHTTPRequestHandler):
                 saved.update(standards[saved['category']], standards=standards)
             db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(saved), uid))
         elif action == 'save' and role == 'athlete':
-            db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(save_profile(data)), uid))
+            saved = save_profile(data)
+            if saved != save_profile(json.loads(user['data'])):
+                db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(saved), uid))
+                db.execute('UPDATE submissions SET needs_review = 1 WHERE athlete = ?', (uid,))
         elif action in ('submit', 'withdraw') and role == 'athlete':
             coach = data['id']
             if action == 'withdraw':
@@ -344,24 +369,35 @@ class Handler(BaseHTTPRequestHandler):
                                     "SELECT ?, id FROM users WHERE id = ? AND role = 'coach'", (uid, coach))
                 if cursor.rowcount == 0:
                     raise ValueError('Program unavailable or already submitted.')
-        elif action in ('roster-add', 'roster-remove') and role == 'coach':
+        elif action == 'accept-offer' and role == 'athlete':
+            season = json.loads(user['data']).get('expected_season')
+            if season is None:
+                raise ValueError('Set your expected team season on your profile first.')
+            cursor = db.execute("UPDATE submissions SET accepted_season = ?, needs_review = 1 WHERE athlete = ? AND coach = ? "
+                                "AND review = 'Offered' AND accepted_season IS NULL", (season, uid, data['id']))
+            if not cursor.rowcount:
+                raise ValueError('This offer is unavailable or already accepted.')
+        elif action == 'roster-add' and role == 'coach':
+            cursor = db.execute("INSERT OR IGNORE INTO roster(athlete, coach, season) "
+                                "SELECT athlete, coach, accepted_season FROM submissions "
+                                "WHERE athlete = ? AND coach = ? AND review = 'Offered' AND accepted_season IS NOT NULL",
+                                (data['id'], uid))
+            if not cursor.rowcount:
+                raise ValueError('An accepted offer is required, or the athlete is already on the roster for that season.')
+        elif action == 'roster-remove' and role == 'coach':
             season = optional(data['season'], 1900, 9999, integer=True)
             if season is None:
                 raise ValueError('Enter a season year.')
-            athlete = data['id']
-            if action == 'roster-add':
-                cursor = db.execute('INSERT OR IGNORE INTO roster(athlete, coach, season) '
-                                    'SELECT athlete, coach, ? FROM submissions WHERE athlete = ? AND coach = ?',
-                                    (season, athlete, uid))
-                if not cursor.rowcount:
-                    raise ValueError('Submission unavailable or already on the roster for that season.')
-            else:
-                db.execute('DELETE FROM roster WHERE athlete = ? AND coach = ? AND season = ?',
-                           (athlete, uid, season))
+            db.execute('DELETE FROM roster WHERE athlete = ? AND coach = ? AND season = ?',
+                       (data['id'], uid, season))
         elif action == 'review' and role == 'coach':
             status = option(data['review'], REVIEW_STATUSES)
-            db.execute('UPDATE submissions SET review = ? WHERE athlete = ? AND coach = ?',
-                       (status, data['id'], uid))
+            cursor = db.execute("UPDATE submissions SET review = ?, "
+                                "accepted_season = CASE WHEN ? = 'Offered' THEN accepted_season END, "
+                                "needs_review = CASE WHEN review = ? THEN needs_review ELSE 0 END "
+                                "WHERE athlete = ? AND coach = ?", (status, status, status, data['id'], uid))
+            if not cursor.rowcount:
+                raise ValueError('This submission is unavailable.')
         else:
             raise PermissionError('This action is unavailable for your account.')
         return None
@@ -400,21 +436,23 @@ def seed_demo_recruits(db, coach):
                 application_visible.remove('marks')
             if index == 6:
                 application_visible.remove('academic')
+            submission_year = today.year - submission_year_offsets[index]
             athlete = create_account(db, email, secrets.token_urlsafe(24), 'athlete', save_profile({
                 'name': f'{first_name} {last_name}', 'category': 'Women', 'level': 'NCAA DIII',
                 'marks': marks, 'gpa': gpas[variant % len(gpas)],
                 'sat': 1080 + 40 * (variant % 10) if variant % 3 == 0 else None,
                 'act': 21 + variant % 10 if variant % 3 == 1 else None,
                 'contact': email, 'discover': index % 3 != 1,
+                'high_school': 'Example High School', 'club_team': 'Example Track Club',
+                'hometown': 'Example City', 'graduation_year': submission_year, 'expected_season': submission_year,
                 'search_visible': ['marks', 'academic', 'overall'],
                 'application_visible': application_visible,
             }))
-            submission_year = today.year - submission_year_offsets[index]
             submitted_on = min(date(submission_year, group + 1, 2 * index + 1), today)
             created = f'{submitted_on} {index + 8:02d}:{group * 5:02d}:00'
             review = REVIEW_STATUSES[variant % len(REVIEW_STATUSES)]
-            db.execute('INSERT INTO submissions (athlete, coach, created, review) VALUES (?, ?, ?, ?)',
-                       (athlete, coach, created, review))
+            db.execute('INSERT INTO submissions (athlete, coach, created, review, needs_review) VALUES (?, ?, ?, ?, ?)',
+                       (athlete, coach, created, review, review == 'Submitted'))
             seasons = [(athlete, coach, today.year - offset) for offset in roster_year_offsets.get(index, ())]
             db.executemany('INSERT INTO roster (athlete, coach, season) VALUES (?, ?, ?)', seasons)
 
