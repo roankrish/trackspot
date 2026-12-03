@@ -1,6 +1,7 @@
 """Local Recruit Tracker server. Start with python3 app.py --demo."""
 import argparse
 from contextlib import closing
+from datetime import date
 from getpass import getpass
 import hashlib
 from http.cookies import SimpleCookie
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'tracker.sqlite3'
 DEMO = False
 FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall')
+REVIEW_STATUSES = ('Submitted', 'In review', 'Interested', 'Closed')
 
 
 def connect():
@@ -357,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM roster WHERE athlete = ? AND coach = ? AND season = ?',
                            (athlete, uid, season))
         elif action == 'review' and role == 'coach':
-            status = option(data['review'], ('Submitted', 'In review', 'Interested', 'Closed'))
+            status = option(data['review'], REVIEW_STATUSES)
             db.execute('UPDATE submissions SET review = ? WHERE athlete = ? AND coach = ?',
                        (status, data['id'], uid))
         else:
@@ -365,8 +367,61 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
 
+def seed_demo_recruits(db, coach):
+    first_names = ('Avery', 'Blair', 'Cameron', 'Drew', 'Ellis', 'Finley',
+                   'Harper', 'Jamie', 'Morgan', 'Parker', 'Quinn', 'Reese')
+    event_groups = {
+        'Alvarez': {'100m': 12.8, '200m': 26.6},
+        'Bennett': {'800m': 145, '1500m': 304},
+        'Chen': {'3000m': 675, '5000m': 1190},
+        'Desai': {'100m Hurdles': 16.3, '400m Hurdles': 68.4},
+        'Foster': {'High Jump': 1.55, 'Long Jump': 5.12},
+        'Okafor': {'Shot Put': 10.8, 'Discus': 32},
+        'Patel': {'Heptathlon': 3700},
+        'Reyes': {'400m': 61, '800m': 145, 'Long Jump': 4.85},
+    }
+    submission_year_offsets = (0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2)
+    roster_year_offsets = {0: (0,), 1: (0,), 2: (0,), 3: (0,), 8: (0, 1), 9: (1,), 11: (1, 2)}
+    gpas = (3.76, 3.15, 3.55, 3.94, 2.58, 3.2, 3.82, 3.18, 3.64, 3.72, None, 2.85)
+    today = date.today()
+
+    for group, (last_name, events) in enumerate(event_groups.items()):
+        for index, first_name in enumerate(first_names):
+            email = f'mock-athlete-{group + 1:02d}-{index + 1:02d}@example.test'
+            # Seed the application and roster only when the synthetic account is new.
+            if db.execute('SELECT 1 FROM users WHERE email = ?', (email,)).fetchone():
+                continue
+            variant = index + group
+            variation = (index - 5) * .025
+            marks = {event: round(base * (1 + (variation if EVENTS[event] == 'seconds' else -variation)), 2)
+                     for event, base in events.items()}
+            application_visible = list(FIELDS)
+            if index == 3:
+                application_visible.remove('marks')
+            if index == 6:
+                application_visible.remove('academic')
+            athlete = create_account(db, email, secrets.token_urlsafe(24), 'athlete', save_profile({
+                'name': f'{first_name} {last_name}', 'category': 'Women', 'level': 'NCAA DIII',
+                'marks': marks, 'gpa': gpas[variant % len(gpas)],
+                'sat': 1080 + 40 * (variant % 10) if variant % 3 == 0 else None,
+                'act': 21 + variant % 10 if variant % 3 == 1 else None,
+                'contact': email, 'discover': index % 3 != 1,
+                'search_visible': ['marks', 'academic', 'overall'],
+                'application_visible': application_visible,
+            }))
+            submission_year = today.year - submission_year_offsets[index]
+            submitted_on = min(date(submission_year, group + 1, 2 * index + 1), today)
+            created = f'{submitted_on} {index + 8:02d}:{group * 5:02d}:00'
+            review = REVIEW_STATUSES[variant % len(REVIEW_STATUSES)]
+            db.execute('INSERT INTO submissions (athlete, coach, created, review) VALUES (?, ?, ?, ?)',
+                       (athlete, coach, created, review))
+            seasons = [(athlete, coach, today.year - offset) for offset in roster_year_offsets.get(index, ())]
+            db.executemany('INSERT INTO roster (athlete, coach, season) VALUES (?, ?, ?)', seasons)
+
+
 def seed():
     with closing(connect()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
         entries = [
             ('runner@example.test', 'athlete', save_profile({
                 'name': 'Jordan Rivera', 'category': 'Women', 'level': 'NCAA DIII',
@@ -383,6 +438,10 @@ def seed():
         for email, role, data in entries:
             if not db.execute('SELECT 1 FROM users WHERE email = ?', (email,)).fetchone():
                 create_account(db, email, 'track-demo-2026', role, data)
+        coach = db.execute("SELECT id FROM users WHERE email = ? AND role = 'coach'",
+                           ('coach@example.test',)).fetchone()
+        if coach:
+            seed_demo_recruits(db, coach['id'])
 
 
 def main():

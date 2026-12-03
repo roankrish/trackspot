@@ -6,6 +6,8 @@ A local track and field recruiting prototype with separate athlete and coach das
 
 From this folder, run `python3 app.py --demo` (Python 3.10 or newer), then open [localhost:8000](http://127.0.0.1:8000). Use **Use demo credentials** on either sign-in tab, then sign in. The sample athlete can submit to Ridgeline College and Harbor State to see different screening outcomes. The demo coach manages Ridgeline College.
 
+Ridgeline comes with 96 fictional applicants and 56 team members across three seasons. Open **Submissions** or **My Team** to try the season, discipline, and sort controls. Demo restarts preserve review updates and roster edits.
+
 Demo data lives in `demo.sqlite3`. A normal run uses `tracker.sqlite3`. Both files are ignored by Git. Use fictional information in demo mode.
 
 ## Try your own local setup

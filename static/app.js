@@ -504,4 +504,11 @@ window.addEventListener('hashchange',() => {
   if (location.hash !== '#about') window.scrollTo(0,0);
 });
 window.addEventListener('scroll',updateBrand,{passive:true});
+function dismissAccountMenu(event) {
+  const menu = navigation.querySelector('.account-menu[open]');
+  if (menu && !menu.contains(event.target)) menu.open = false;
+}
+// Native selects can open without dispatching a click.
+document.addEventListener('pointerdown',dismissAccountMenu);
+document.addEventListener('click',dismissAccountMenu);
 refresh();
