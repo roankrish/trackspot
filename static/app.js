@@ -351,6 +351,8 @@ function formatGpa(value) {
   return formatDecimal(value, Number.isInteger(value) ? 1 : 2);
 }
 
+const fallSeason = year => 'Fall ' + year;
+
 function eventEditor(title, entries) {
   const rows = div('event-rows');
   function add(event, value) {
@@ -376,11 +378,13 @@ function eventValues(target) {
   }
   return result;
 }
-function sharingFields(name, title, description, selected, control) {
-  return el('fieldset',{},el('legend',{},title),
-    el('p',{class:'muted'},description),control,
+function coachSearchSharing(profile) {
+  return el('fieldset',{},el('legend',{},'Coach search'),
+    el('p',{class:'muted'},'When listed, coaches who recruit your category can see your display name, category, and the details you select here. Programs you apply to receive your full recruiting profile.'),
+    el('label',{class:'check block'},input('discover','yes',{type:'checkbox',checked:profile.discover}),'List me in coach search'),
     div('fields',Object.entries(labels).filter(([key]) => key !== 'athletic').map(([key,label]) =>
-      el('label',{class:'check'},input(name,key,{type:'checkbox',checked:selected.includes(key)}),label))));
+      el('label',{class:'check'},input('search_visible',key,{type:'checkbox',checked:profile.search_visible.includes(key)}),label))),
+    el('p',{class:'muted section'},'Sharing event marks also shares event groups. Sharing your program recruit score requires sharing the marks or academic index the program uses.'));
 }
 
 function headshotImage(src, alt) {
@@ -417,6 +421,16 @@ async function renderHeadshot(file, canvas) {
 function athleteProfile(account) {
   const d = account.data;
   const height = d.height_inches;
+  const graduationYear = input('graduation_year',d.graduation_year,{type:'number',min:1900,max:9999,
+    'aria-describedby':'team-season-preview'});
+  const seasonPreview = el('small',{id:'team-season-preview','aria-live':'polite'});
+  const updateSeasonPreview = () => {
+    const year = graduationYear.valueAsNumber;
+    seasonPreview.textContent = graduationYear.validity.valid && Number.isInteger(year)
+      ? 'Expected team season · ' + fallSeason(year) : 'Your team season starts in the fall of your graduation year.';
+  };
+  graduationYear.addEventListener('input',updateSeasonPreview);
+  updateSeasonPreview();
   const photo = el('input',{type:'file',accept:'image/jpeg,image/png,image/webp'});
   const preview = div('headshot-preview',account.headshot_url ? [
     headshotImage(account.headshot_url,'Your saved headshot'),
@@ -455,15 +469,13 @@ function athleteProfile(account) {
     return send('save',{
       ...data, headshot, height_inches:height_feet ? Number(height_feet)*12 + Number(height_remainder) : null,
       marks:eventValues(target), discover:target.discover.checked,
-      search_visible:new FormData(target).getAll('search_visible'),
-      application_visible:new FormData(target).getAll('application_visible')
+      search_visible:new FormData(target).getAll('search_visible')
     },'Profile saved.');
   };
   return [div('card', el('strong',{},labels.academic),
     el('span',{class:'score'},account.academic == null ? '—' : account.academic + '/100')),
     div('card section',
     el('h2',{},'Athlete profile'),
-    el('p',{class:'muted'},'Choose what coaches can see in search and after you apply.'),
     form(save,
     div('fields',field('Display name',input('name',d.name,{required:true,maxlength:80})),
       field('Competition category',select('category',state.categories,d.category)),
@@ -483,19 +495,11 @@ function athleteProfile(account) {
         field('High school',input('high_school',d.high_school,{maxlength:120})),
         field('Club team',input('club_team',d.club_team,{maxlength:120})),
         field('Hometown',input('hometown',d.hometown,{maxlength:120})),
-        field('Graduation year',input('graduation_year',d.graduation_year,{type:'number',min:1900,max:9999})),
-        field('Expected team season',input('expected_season',d.expected_season,{type:'number',min:1900,max:9999})))),
+        div('',field('Graduation year',graduationYear),seasonPreview))),
     el('fieldset',{},el('legend',{},'Optional recruiting contact'),
       div('fields',field('Email or other contact',input('contact',d.contact,{maxlength:120})),
         field('Phone number',input('phone',d.phone,{type:'tel',maxlength:40})))),
-    sharingFields('search_visible','Coach search',
-      'When listed, coaches who recruit your category can see your display name, category, and the information you select here.',
-      d.search_visible,el('label',{class:'check block'},input('discover','yes',{type:'checkbox',checked:d.discover}),
-        'List me in coach search')),
-    sharingFields('application_visible','Submitted applications',
-      'Programs you apply to can see your display name, category, expected team season, and the information you select here. Changes apply to existing applications.',
-      d.application_visible),
-    el('p',{class:'muted'},'Sharing event marks also shares event groups and can show athletic fit on an application. Sharing your program recruit score requires sharing any marks or academic index the program uses to calculate it.'),
+    coachSearchSharing(d),
     submit('Save profile')))];
 }
 function standardsSelector(program) {
@@ -607,7 +611,7 @@ function coachProfile(account, source, id) {
   const contacts = profileFacts(item.details,{contact:'Email or other contact',phone:'Phone number'});
   const background = profileFacts(item.details,{
     high_school:'High school',club_team:'Club team',hometown:'Hometown',graduation_year:'Graduation year',
-    height_inches:labels.height_inches,gpa:labels.gpa,sat:labels.sat,act:labels.act,
+    target_division:'Target division',height_inches:labels.height_inches,gpa:labels.gpa,sat:labels.sat,act:labels.act,
   });
   const marks = Object.entries(item.details.marks ?? {}).map(([event,mark]) => eventBadge(event,mark));
   const moreInfo = el('section',{id:'profile-info',class:'profile-info',hidden:true,'aria-label':'More athlete information'},
@@ -629,7 +633,7 @@ function coachProfile(account, source, id) {
       div('profile-identity',el('h2',{},item.name),
         div('profile-tags',badge(item.category),item.disciplines.map(disciplineBadge))),
       applicationView ? div('profile-meta',
-        div('profile-season',el('small',{},'Team season'),el('strong',{},season ?? '—')),
+        div('profile-season',el('small',{},'Team season'),el('strong',{},season == null ? '—' : fallSeason(season))),
         item.needs_review ? reviewIndicator() : null) : null),
     div('profile-summary',profileScore('academic',item.scores.academic),profileScore('athletic',item.scores.athletic),toggle),
     moreInfo,
@@ -638,7 +642,7 @@ function coachProfile(account, source, id) {
       contacts.length ? el('dl',{class:'profile-facts'},contacts) : el('p',{class:'muted'},'No contact information shared.')),
     applicationView ? div('profile-actions',reviewForm(item),
       accepted && !onRoster ? button('Add to My Team',() => send('roster-add',{id},'Added to My Team.'),{class:'primary'}) : null,
-      onRoster ? el('p',{class:'muted'},'On your ' + item.accepted_season + ' roster') : null)
+      onRoster ? el('p',{class:'muted'},'On your ' + fallSeason(item.accepted_season) + ' roster') : null)
       : submitted ? link('View submitted application','#athlete/submissions/' + id) : null)];
 }
 
@@ -658,13 +662,34 @@ function programPageEditor(program) {
       submit('Save program page')));
 }
 
+function confirmApplication(program, existing = false) {
+  if (!state.full_application_sharing) {
+    say('Restart TrackSpot to enable full application sharing, then reload this page.',true);
+    return;
+  }
+  const label = existing ? 'Share full profile' : 'Submit application';
+  const dialog = el('dialog',{class:'application-dialog','aria-labelledby':'application-title','aria-describedby':'application-disclosure'},
+    el('h2',{id:'application-title'},existing ? 'Update application to ' + program.name : 'Apply to ' + program.name),
+    el('div',{id:'application-disclosure'},
+      el('p',{},'The coaches at ',el('strong',{},program.name),' will see your full recruiting profile, including your PRs, grades and test scores, headshot, height, school and recruiting details, and any contact information you entered.'),
+      el('p',{},'Updates you save to your profile will also be visible to this program while your application is active. You can withdraw it from Submissions.')),
+    el('form',{method:'dialog',class:'actions section'},
+      el('button',{type:'submit',value:'cancel',autofocus:true},'Cancel'),
+      el('button',{type:'submit',value:'confirm',class:'primary'},label)));
+  dialog.addEventListener('close',() => {
+    dialog.remove();
+    if (dialog.returnValue === 'confirm') {
+      send(existing ? 'confirm-application-sharing' : 'submit',{id:program.id,confirm_full_profile:true},
+        existing ? 'Full profile shared.' : 'Application submitted.');
+    }
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function submitToProgram(account, program) {
   const sent = account.submissions.some(entry => entry.id === program.id);
-  return button(sent ? 'Submitted' : 'Submit profile',() => {
-    if (window.confirm('Share the information selected under Submitted applications with ' + program.name + '?')) {
-      send('submit',{id:program.id},'Profile submitted.');
-    }
-  },{class:'primary',disabled:sent});
+  return button(sent ? 'Submitted' : 'Submit application',() => confirmApplication(program),{class:'primary',disabled:sent});
 }
 
 function collegeProfile(account, id) {
@@ -813,11 +838,14 @@ function submissions(account) {
   return account.submissions.map(item => div('card',el('h3',{},item.name),
     badge(item.level),badge(item.accepted_season != null ? 'Offer accepted' : item.review),
     !item.coach_verified ? el('p',{class:'muted'},'This program is awaiting coach verification.') : null,
-    item.accepted_season != null ? el('p',{},'Team season · ' + item.accepted_season) : null,
+    state.full_application_sharing && !item.full_profile ? el('p',{class:'muted'},'This application uses your earlier sharing settings.') : null,
+    item.season == null ? null : el('p',{},(item.accepted_season == null ? 'Expected team season · ' : 'Team season · ') + fallSeason(item.season)),
     div('section actions',
+      state.full_application_sharing && !item.full_profile && item.coach_verified
+        ? button('Share full profile',() => confirmApplication(item,true)) : null,
       item.coach_verified && item.review === 'Offered' && item.accepted_season == null ? (item.season != null
-        ? button('Accept offer for ' + item.season,() => send('accept-offer',{id:item.id},'Offer accepted.'),{class:'primary'})
-        : link('Set your expected team season','#profile')) : null,
+        ? button('Accept offer for ' + fallSeason(item.season),() => send('accept-offer',{id:item.id},'Offer accepted.'),{class:'primary'})
+        : link('Set your graduation year','#profile')) : null,
       button('Withdraw submission',() => {
       if (window.confirm('Withdraw your submission to ' + item.name + '?')) {
         send('withdraw',{id:item.id},'Submission withdrawn.');

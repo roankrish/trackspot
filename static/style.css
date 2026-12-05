@@ -121,6 +121,12 @@ button:disabled { cursor: default; opacity: .65; }
 .grid, .fields, .standard-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: 1rem; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: clamp(1rem,3vw,1.6rem); margin-bottom: 1rem; box-shadow: var(--shadow); }
 .card > :last-child { margin-bottom: 0; }
+.application-dialog {
+  width: min(32rem,calc(100% - 2rem)); padding: clamp(1rem,4vw,1.6rem);
+  border: 1px solid var(--line); border-radius: 18px; background: var(--surface); color: var(--ink);
+}
+.application-dialog::backdrop { background: #101a2bb3; }
+.application-dialog .actions { justify-content: flex-end; }
 .grid .card { margin: 0; }
 .score { font-size: 2.35rem; letter-spacing: -.06em; font-weight: 850; color: var(--teal); display: block; }
 .section { margin-top: 1.4rem; }

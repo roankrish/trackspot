@@ -90,6 +90,105 @@ class TrackerTestCase(unittest.TestCase):
         return self.request('state', session=session)[1]['account']
 
 
+class RecruitingSeasonTest(TrackerTestCase):
+    def test_graduation_year_sets_offer_and_roster_season(self):
+        athlete = self.athlete()
+        _, invitation = self.request('issue-coach-code', AFFILIATION, self.admin)
+        _, coach_login = self.request('register-coach', {'email': AFFILIATION['email'], 'code': invitation['code'],
+                                                        'password': PASSWORD})
+        coach = coach_login['session']
+        program, = self.state(athlete)['programs']
+        profile = self.state(athlete)['data']
+        with closing(app.connect()) as db, db:
+            db.execute("UPDATE users SET data = ? WHERE role = 'athlete'",
+                       (json.dumps({**profile, 'expected_season': 2030}),))
+        self.request('submit', {'id': program['id'], 'confirm_full_profile': True}, athlete)
+        application, = self.state(coach)['submissions']
+        self.request('review', {'id': application['id'], 'review': 'Offered'}, coach)
+        self.assertIsNone(self.state(athlete)['submissions'][0]['season'])
+        self.assertIsNone(self.state(coach)['submissions'][0]['season'])
+        _, failure = self.request('accept-offer', {'id': program['id']}, athlete, 400)
+        self.assertIn('graduation year', failure['error'])
+
+        self.request('save', {**profile, 'graduation_year': '2029', 'expected_season': 2031}, athlete)
+        self.assertNotIn('expected_season', self.state(athlete)['data'])
+        self.assertEqual(self.state(athlete)['submissions'][0]['season'], 2029)
+        self.assertEqual(self.state(coach)['submissions'][0]['season'], 2029)
+        self.request('accept-offer', {'id': program['id']}, athlete)
+        self.assertEqual(self.state(athlete)['submissions'][0]['accepted_season'], 2029)
+        self.request('roster-add', {'id': application['id']}, coach)
+
+        self.request('save', {**profile, 'graduation_year': 2030}, athlete)
+        coach_state = self.state(coach)
+        self.assertEqual(coach_state['submissions'][0]['season'], 2029)
+        self.assertEqual(coach_state['roster'][str(application['id'])], [2029])
+
+
+class ApplicationSharingTest(TrackerTestCase):
+    def programs(self):
+        for affiliation in (AFFILIATION, {**AFFILIATION, 'email': 'other@school.test', 'school': 'Other College'}):
+            _, invitation = self.request('issue-coach-code', affiliation, self.admin)
+            _, account = self.request('register-coach', {'email': affiliation['email'], 'code': invitation['code'],
+                                                         'password': PASSWORD})
+            yield account['session']
+
+    def test_new_application_shares_the_full_profile_with_the_receiving_program(self):
+        athlete = self.athlete()
+        coach, other_coach = self.programs()
+        program, _ = self.state(athlete)['programs']
+        profile = {**self.state(athlete)['data'], 'level': 'NCAA DI', 'marks': {'800m': 141}, 'gpa': 3.8,
+                   'sat': 1390, 'act': 31, 'contact': 'recruiting@school.test', 'phone': '555-0100',
+                   'height_inches': 70, 'high_school': 'Example High', 'club_team': 'Example Track Club',
+                   'hometown': 'Example City', 'graduation_year': 2029, 'discover': True, 'search_visible': []}
+        self.request('save', profile, athlete)
+        self.request('submit', {'id': program['id']}, athlete, 400)
+        self.request('submit', {'id': program['id'], 'confirm_full_profile': 'true'}, athlete, 400)
+        self.assertEqual(self.state(coach)['submissions'], [])
+        self.request('submit', {'id': program['id'], 'confirm_full_profile': True}, athlete)
+        self.assertTrue(self.state(athlete)['submissions'][0]['full_profile'])
+        application, = self.state(coach)['submissions']
+        for field in ('marks', 'gpa', 'sat', 'act', 'contact', 'phone', 'height_inches', 'high_school', 'club_team',
+                      'hometown', 'graduation_year'):
+            self.assertEqual(application['details'][field], profile[field])
+        self.assertEqual(application['details']['target_division'], profile['level'])
+        self.assertEqual(application['season'], 2029)
+        self.assertIsNotNone(application['scores']['academic'])
+        self.assertNotIn('email', application['details'])
+
+        self.request('save', {**profile, 'application_visible': [], 'gpa': 3.9}, athlete)
+        self.assertEqual(self.state(coach)['submissions'][0]['details']['gpa'], 3.9)
+        self.assertEqual(self.state(coach)['athletes'][0]['details'], {})
+        self.assertEqual(self.state(other_coach)['athletes'][0]['details'], {})
+        self.assertEqual(self.state(other_coach)['submissions'], [])
+        self.request('withdraw', {'id': program['id']}, athlete)
+        self.assertEqual(self.state(coach)['submissions'], [])
+
+    def test_earlier_application_expands_only_after_separate_confirmation(self):
+        athlete = self.athlete()
+        coach, other_coach = self.programs()
+        profile = {**self.state(athlete)['data'], 'gpa': 3.7, 'height_inches': 69, 'application_visible': ['height_inches']}
+        with closing(app.connect()) as db, db:
+            db.execute("UPDATE users SET data = ? WHERE role = 'athlete'", (json.dumps(profile),))
+            db.execute("INSERT INTO submissions (athlete, coach, review, accepted_season, needs_review) "
+                       "SELECT athlete.id, coach.id, 'Offered', 2029, 0 FROM users athlete CROSS JOIN users coach "
+                       "WHERE athlete.role = 'athlete' AND coach.role = 'coach'")
+
+        program, _ = self.state(athlete)['programs']
+        self.assertNotIn('application_visible', self.state(athlete)['data'])
+        self.request('save', {**profile, 'gpa': 3.9, 'application_visible': ['gpa']}, athlete)
+        previous = self.state(coach)['submissions'][0]
+        self.assertEqual(previous['details'], {'height_inches': 69})
+        self.request('confirm-application-sharing', {'id': program['id']}, athlete, 400)
+        self.request('confirm-application-sharing', {'id': program['id'], 'confirm_full_profile': True}, athlete)
+        updated, = self.state(coach)['submissions']
+        self.assertEqual(updated['details']['gpa'], 3.9)
+        self.assertEqual(updated['review'], previous['review'])
+        self.assertEqual(updated['created'], previous['created'])
+        self.assertEqual(updated['accepted_season'], 2029)
+        self.assertTrue(updated['needs_review'])
+        self.assertEqual(self.state(other_coach)['submissions'][0]['details'], {'height_inches': 69})
+
+
 class CoachVerificationTest(TrackerTestCase):
     def issue(self, **changes):
         return self.request('issue-coach-code', {**AFFILIATION, **changes}, self.admin)[1]['code']
@@ -325,7 +424,7 @@ class AthleteSignupTest(TrackerTestCase):
         program, = self.state(athlete)['programs']
         pixels = base64.b64encode(bytes((50, 75, 100, 255)) * headshots.SIZE ** 2).decode()
         profile = {**self.state(athlete)['data'], 'marks': {'800m': '2:20.5'}, 'height_inches': 70,
-                   'discover': True, 'search_visible': ['marks'], 'application_visible': ['height_inches']}
+                   'discover': True, 'search_visible': ['marks']}
         self.request('save', {**profile, 'height_inches': 999}, athlete, 400)
         self.request('save', {**profile, 'headshot': 'invalid image'}, athlete, 400)
         self.request('save', {**profile, 'headshot': pixels}, athlete)
@@ -340,7 +439,7 @@ class AthleteSignupTest(TrackerTestCase):
         self.assertEqual(search['details']['marks'], {'800m': 140.5})
         self.assertNotIn('height_inches', search['details'])
         self.assertEqual(search['headshot_url'], url)
-        self.request('submit', {'id': program['id']}, athlete)
+        self.request('submit', {'id': program['id'], 'confirm_full_profile': True}, athlete)
         submission, = self.state(coach)['submissions']
         self.assertEqual(submission['details']['height_inches'], 70)
         self.assertEqual(submission['headshot_url'], url)
