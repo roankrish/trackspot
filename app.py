@@ -1,6 +1,7 @@
 """Local Recruit Tracker server. Start with python3 app.py --demo."""
 import argparse
 from contextlib import closing
+import csv
 from datetime import date
 from getpass import getpass
 import hashlib
@@ -17,10 +18,11 @@ import time
 from urllib.parse import urlsplit
 
 import athlete_signup
+import championships
 import headshots
 import password_reset
 from scoring import (
-    CATEGORIES, DISCIPLINES, EVENTS, LEVELS, academic_index, disciplines, mark, number,
+    CATEGORIES, DISCIPLINES, EVENTS, LEVELS, TRACK_SEASONS, academic_index, best_marks, disciplines, mark, number,
     program_fit, program_for_category, standards_by_category,
 )
 
@@ -33,6 +35,7 @@ FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall', 'backg
 REVIEW_STATUSES = ('Submitted', 'Interested', 'Closed', 'Offered')
 BACKGROUND_FIELDS = ('high_school', 'club_team', 'hometown', 'graduation_year')
 SUPPORT_STATUSES = ('Open', 'In progress', 'Resolved')
+DEFAULT_RECRUITING_SCORES = {'athletic': True, 'overall': True}
 COACH_CODE_LIFETIME = 7 * 86400
 
 
@@ -96,6 +99,7 @@ def initialize():
         );
         """)
         password_reset.initialize(db)
+        championships.initialize(db)
         db.execute('BEGIN IMMEDIATE')
         user_columns = {column['name'] for column in db.execute('PRAGMA table_info(users)')}
         for column in ('coach_verified_at', 'email_verified_at'):
@@ -160,13 +164,19 @@ def shared_fields(profile, key):
     return [field for field in FIELDS if field in selected]
 
 
+def save_marks(marks):
+    return {option(event, EVENTS): mark(value, EVENTS[event]) for event, value in marks.items()}
+
+
 def save_profile(data):
+    seasonal = {option(season, TRACK_SEASONS): save_marks(marks)
+                for season, marks in data.get('seasonal_marks', {}).items()}
     return {
         'name': clean(data['name'], 80, True),
         'category': option(data['category'], CATEGORIES),
         'level': option(data['level'], LEVELS),
-        'marks': {option(event, EVENTS): mark(value, EVENTS[event])
-                  for event, value in data['marks'].items()},
+        'marks': save_marks(data['marks']),
+        'seasonal_marks': {season: marks for season, marks in seasonal.items() if marks},
         'gpa': optional(data.get('gpa'), 0, 4),
         'sat': optional(data.get('sat'), 400, 1600, True),
         'act': optional(data.get('act'), 1, 36, True),
@@ -193,6 +203,16 @@ def save_program(data):
                    for key, value in data['scores'].items() if value not in ('', None)},
         'margin': number(data.get('margin', 10), 0, 100),
     }
+
+
+def recruiting_scores(program):
+    return program.get('recruiting_scores', DEFAULT_RECRUITING_SCORES)
+
+
+def save_recruiting_scores(data):
+    if data.keys() != DEFAULT_RECRUITING_SCORES.keys() or not all(isinstance(value, bool) for value in data.values()):
+        raise ValueError('Choose whether to enable each recruiting score.')
+    return data
 
 
 def program_page(program):
@@ -327,21 +347,31 @@ def headshot_url(public_id):
 
 def project(profile, allowed, photo_id):
     details = {key: profile.get(key) for key in ('marks', 'gpa', 'sat', 'act', 'contact', 'height_inches') if key in allowed}
+    if 'marks' in allowed and profile.get('seasonal_marks'):
+        details['seasonal_marks'] = profile['seasonal_marks']
     if 'contact' in allowed:
         details['phone'] = profile.get('phone')
     if 'background' in allowed:
         details.update({key: profile.get(key) for key in BACKGROUND_FIELDS})
     return {'name': profile['name'], 'category': profile['category'],
             'headshot_url': headshot_url(photo_id),
-            'disciplines': disciplines(profile['marks']) if 'marks' in allowed else [],
+            'disciplines': disciplines(best_marks(profile)) if 'marks' in allowed else [],
             'details': details,
             'scores': {'academic': academic_index(profile)} if 'academic' in allowed else {}}
 
 
-def can_share_fit(program, allowed):
+def can_share_program_evaluation(program, allowed):
     return ('overall' in allowed
             and (not program['events'] or 'marks' in allowed)
             and ('academic' not in program['scores'] or 'academic' in allowed))
+
+
+def include_championship_score(item, history, profile, program, allowed):
+    if 'marks' in allowed and program is not None and recruiting_scores(program)['athletic']:
+        fit = history.fit(profile, program)
+        item['scores']['athletic'] = fit['score'] if fit is not None else None
+        if fit is not None:
+            item['athletic_fit'] = fit
 
 
 def dashboard(db, user):
@@ -358,8 +388,11 @@ def dashboard(db, user):
 
     result['submissions'] = []
     athlete = role == 'athlete'
+    history = championships.ChampionshipHistory(db)
+    score_options = recruiting_scores(data)
     if not athlete:
         data['standards'] = standards_by_category(data)
+        data['recruiting_scores'] = score_options
     if athlete:
         data['search_visible'] = shared_fields(data, 'search_visible')
         data.pop('visible', None)
@@ -369,9 +402,14 @@ def dashboard(db, user):
         result['headshot_url'] = headshot_url(photo['public_id']) if photo else None
         programs = db.execute("SELECT id, data FROM users WHERE role = 'coach' "
                               'AND coach_verified_at IS NOT NULL ORDER BY id')
-        result['programs'] = [
-            {'id': row['id'], **program_page(json.loads(row['data']))} for row in programs
-        ]
+        result['programs'] = []
+        for row in programs:
+            program = json.loads(row['data'])
+            item = {'id': row['id'], **program_page(program)}
+            matching = program_for_category(program, data['category'])
+            if matching is not None and recruiting_scores(program)['athletic']:
+                item['athletic_fit'] = history.fit(data, matching)
+            result['programs'].append(item)
         result['academic'] = academic_index(data)
         rows = db.execute('SELECT s.*, u.data other, u.coach_verified_at FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
@@ -388,12 +426,16 @@ def dashboard(db, user):
             if profile['discover'] and program is not None:
                 allowed = shared_fields(profile, 'search_visible')
                 item = {'id': row['id'], **project(profile, allowed, row['public_id'])}
-                if can_share_fit(program, allowed):
+                include_championship_score(item, history, profile, program, allowed)
+                if score_options['overall'] and can_share_program_evaluation(program, allowed):
                     fit, _ = program_fit(profile, program)
                     if fit is not None:
                         item['scores']['overall'] = fit
                 result['athletes'].append(item)
-        result['athletes'].sort(key=lambda item: item['scores'].get('overall', -1), reverse=True)
+        primary_score = 'overall' if score_options['overall'] else 'athletic'
+        if score_options[primary_score]:
+            result['athletes'].sort(key=lambda item: (item['scores'].get(primary_score) is not None,
+                                                     item['scores'].get(primary_score) or 0), reverse=True)
         rows = db.execute('SELECT s.*, u.data other, photo.public_id FROM submissions s JOIN users u ON u.id = s.athlete '
                           'LEFT JOIN athlete_headshots photo ON photo.athlete = u.id '
                           'WHERE s.coach = ? ORDER BY s.created DESC', (user['id'],))
@@ -415,13 +457,12 @@ def dashboard(db, user):
             if row['full_profile']:
                 item['details']['target_division'] = profile['level']
             item['needs_review'] = bool(row['needs_review'])
-            if matching_program is not None and can_share_fit(matching_program, allowed):
-                score, status = program_fit(profile, matching_program)
-                item['scores']['overall'] = score
+            if matching_program is not None and can_share_program_evaluation(matching_program, allowed):
+                score, status = program_fit(profile, matching_program, score_enabled=score_options['overall'])
+                if score_options['overall']:
+                    item['scores']['overall'] = score
                 item['status'] = status
-            if 'marks' in allowed and matching_program is not None:
-                event_score, _ = program_fit(profile, {**matching_program, 'scores': {}})
-                item['scores']['athletic'] = event_score
+            include_championship_score(item, history, profile, matching_program, allowed)
         result['submissions'].append(item)
     return result
 
@@ -458,15 +499,17 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, (ROOT / 'static' / name).read_bytes(), content)
         elif self.path == '/api/state':
             with closing(connect()) as db:
+                db.execute('BEGIN')
                 user, _ = self.identity(db)
-                self.reply(200, {'events': EVENTS, 'disciplines': DISCIPLINES,
-                                 'levels': LEVELS, 'categories': CATEGORIES,
-                                 'support_statuses': SUPPORT_STATUSES,
-                                 'headshot_size': headshots.SIZE,
-                                 'athlete_signup': True,
-                                 'full_application_sharing': True,
-                                 'demo': DEMO,
-                                 'account': dashboard(db, user) if user else None})
+                account = dashboard(db, user) if user else None
+            self.reply(200, {'events': EVENTS, 'disciplines': DISCIPLINES,
+                             'levels': LEVELS, 'categories': CATEGORIES,
+                             'support_statuses': SUPPORT_STATUSES,
+                             'headshot_size': headshots.SIZE,
+                             'athlete_signup': True,
+                             'full_application_sharing': True,
+                             'demo': DEMO,
+                             'account': account})
         elif match := re.fullmatch(r'/api/headshot/([A-Za-z0-9_-]{32})', self.path):
             self.serve_headshot(match[1])
         else:
@@ -497,7 +540,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.request_account_email(data, signup=self.path == '/api/request-athlete-verification')
                 return
             with closing(connect()) as db, db:
-                if self.path in ('/api/save', '/api/save-program-page', '/api/review', '/api/accept-offer', '/api/roster-add',
+                if self.path in ('/api/save', '/api/save-program-page', '/api/save-recruiting-scores',
+                                 '/api/review', '/api/accept-offer', '/api/roster-add',
                                  '/api/request-coach-code', '/api/register-coach', '/api/verify-coach',
                                  '/api/issue-coach-code', '/api/revoke-coach-code', '/api/decline-coach-request',
                                  '/api/reset-password', '/api/register'):
@@ -618,10 +662,12 @@ class Handler(BaseHTTPRequestHandler):
                 verify_coach(db, data, user)
                 return {}, None
             raise PermissionError('Verify your coach account to access recruiting features.')
-        if action in ('save', 'save-program-page') and role == 'coach':
+        if action in ('save', 'save-program-page', 'save-recruiting-scores') and role == 'coach':
             saved = json.loads(user['data'])
             if action == 'save-program-page':
                 saved['page'] = save_program_page(data)
+            elif action == 'save-recruiting-scores':
+                saved['recruiting_scores'] = save_recruiting_scores(data)
             else:
                 updated = save_program({**data, 'name': saved['name'], 'level': saved['level']})
                 standards = standards_by_category(saved)
@@ -630,7 +676,7 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(saved), uid))
         elif action == 'save' and role == 'athlete':
             previous = json.loads(user['data'])
-            saved = save_profile(data)
+            saved = save_profile({'seasonal_marks': previous.get('seasonal_marks', {}), **data})
             changed = saved != save_profile(previous)
             if changed:
                 # Preserve the sharing choices already in effect for earlier submissions.
@@ -812,10 +858,26 @@ def main():
     parser.add_argument('--db', type=Path)
     parser.add_argument('--demo', action='store_true')
     parser.add_argument('--add-admin', metavar='EMAIL', help='Create an administrator account and exit.')
+    parser.add_argument('--import-championship-results', type=Path, metavar='CSV',
+                        help='Import advancement results and exit.')
+    parser.add_argument('--import-championship-affiliations', type=Path, metavar='CSV',
+                        help='Import school conference and regional affiliations and exit.')
     args = parser.parse_args()
+    importing = args.import_championship_results is not None or args.import_championship_affiliations is not None
+    if importing and args.add_admin:
+        parser.error('Run benchmark imports and administrator setup separately.')
     DEMO = args.demo
     DB = args.db or (ROOT / 'demo.sqlite3' if DEMO else DB)
     initialize()
+    if importing:
+        try:
+            with closing(connect()) as db:
+                benchmarks, affiliations = championships.import_files(
+                    db, args.import_championship_results, args.import_championship_affiliations)
+        except (OSError, ValueError, csv.Error, sqlite3.Error) as error:
+            parser.error(str(error))
+        print(f'Imported {benchmarks} championship benchmarks and {affiliations} program affiliations.')
+        return
     if args.add_admin:
         try:
             data = {'name': clean(input('Administrator name: '), 80, True)}

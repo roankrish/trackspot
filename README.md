@@ -26,11 +26,11 @@ Run `python3 app.py --add-admin your-email@example.org` and enter your name and 
 
 **Get help** in the top bar and **Support** in the signed-in account menu accept technical issue reports. In **Technical issues**, administrators can update a report's status and add a reply. Signed-in reporters can read replies in TrackSpot. Reply to guest reporters separately by email.
 
-New athletes verify their email before creating an account. The link is valid for 24 hours and is used up once the account is created. Athletes can add personal records, an optional headshot, and an optional height in feet and inches from their profile. A saved headshot appears wherever the athlete's profile is displayed. Anyone with the image link can view it. Replacing or removing the headshot retires its old link. Existing athlete accounts can still sign in and edit their profiles.
+New athletes verify their email before creating an account. The link is valid for 24 hours and is used up once the account is created. In **Profile**, athletes can save separate indoor and outdoor personal records for the same event, an optional headshot, and an optional height in feet and inches. Older records display **Season unassigned** until the athlete labels them. A saved headshot appears wherever the athlete's profile is displayed. Anyone with the image link can view it. Replacing or removing the headshot retires its old link.
 
 Athletes review a sharing notice before submitting an application. The receiving program can see all recruiting profile details the athlete has entered, including later edits while the application is active. Athletes can withdraw from **Submissions**. Applications sent under the earlier sharing settings include a **Share full profile** action so the athlete can confirm full sharing and keep the same application and review status.
 
-A coach is scoped to one program. Coaches can search opted-in athletes in their competition category and can open profiles from search results or submissions. Athletes choose which details are visible in search, and can turn off discovery. Discipline tags come from shared event marks and are searchable. Search results are ranked by program recruit score when the athlete has opted to share that score and the metrics needed to calculate it. Athletes see their submission and review status. Profile edits and recruiting standards updates apply to active applications. Coach review status is separate from automatic screening.
+A coach is scoped to one program. Coaches can search opted-in athletes in their competition category and can open profiles from search results or submissions. Athletes choose which details are visible in search, and can turn off discovery. Discipline tags come from shared event marks and are searchable. Search ranks athletes by the shared Program recruit score when enabled and by shared Scoring when it is the only enabled recruiting score. When both scores are enabled, Scoring breaks Program recruit score ties when every athlete in the tied group has a Scoring result. Athletes see their submission and review status. Profile edits and recruiting standards updates apply to active applications. Coach review status is separate from automatic screening.
 
 The app binds to loopback. A shared deployment would require HTTPS, broader rate limiting, and a review of consent and data retention for student profiles. The prototype accepts academic metrics directly and does not collect transcripts.
 
@@ -50,14 +50,50 @@ Set the SMTP password in your shell or deployment environment and keep it out of
 
 ## Program recruiting scores
 
-- **Program recruit score (0–100).** Starts at 100 and subtracts the larger of the athlete's best matching event shortfall and their academic shortfall, when those requirements are set. Event shortfalls are percentages of the cutoff, and academic shortfalls are index points. A 5% best-event shortfall and a 3-point academic shortfall yield 95. If a program sets event minimums, at least one submitted mark must match an event to calculate a score. Program standards can cover any number of supported events.
+Coaches can turn **Scoring** and **Program recruit score** on or off independently under **Standards → Recruiting scores**. Both start enabled. Switching off a score removes it from program views and sorting across all competition categories. Saved standards remain available for direct event and academic screening. The optional Program recruit score minimum applies only while that score is enabled.
+
+- **Program recruit score (0–100).** Starts at 100 and subtracts the larger of the athlete's best matching event shortfall and their academic shortfall, when those requirements are set. Event shortfalls are percentages of the cutoff, and academic shortfalls are index points. A 5% best-event shortfall and a 3-point academic shortfall yield 95. Event standards use the athlete's best PR across indoor, outdoor, and unassigned records. If the program sets event minimums, at least one mark must match.
 - **Academic index (0–100).** Uses two-thirds normalized unweighted GPA and one-third the higher normalized SAT or ACT score. Without a test, it uses normalized GPA. This is the app's prototype index. [Ivy League prospective athlete guidance](https://ivyleague.com/sports/2017/7/28/information-psa-index.aspx) describes the academic pre-read process.
 - **Screening.** The best matching event cutoff, academic cutoff, and optional minimum program recruit score apply. The default margin is 10 points or 10% event shortfall. A known shortfall at or beyond the margin triggers **Not currently viable**. Borderline gaps, missing data, and category mismatches can yield **Needs review**. Coaches can still review flagged submissions.
 - **Existing programs.** Saved event and academic minimums still apply. An existing overall cutoff now applies to the program recruit score. Old benchmark-based athletic minimums are inactive.
 
-### Reference scoring for future use
+## Championship benchmarks and Scoring
 
-`scoring.py` keeps the benchmark CSV loader and percentile-based athletic and recruit calculations. The running app does not use them for current scoring, and the former server `--benchmarks` option is inactive. The loader accepts `level,category,event,mark` and uses cohorts with at least 20 marks. The demo reference CSV contains synthetic marks. [TFRRS](https://tf.tfrrs.org/outdoor_lists.html), [MileSplit](https://www.milesplit.com/), and [Athletic.net](https://www.athletic.net/app/features/athletes.tpl.html) remain candidate data sources for this feature.
+Scoring compares a program's championship benchmarks with season-labeled PRs in the same event and competition category. It uses the median cutoff for each tier across the last five completed seasons, with at least three verified cutoffs per tier. The rolling window adds the current year on April 1 for indoor and July 1 for outdoor. Conference and regional benchmarks follow the school's verified affiliation for each year within the program's listed division. Division benchmarks use the program's listed division directly.
+
+A PR that matches a tier's benchmark earns 80 points for that tier. Every 1% better adds four points and every 1% worse subtracts four, with each tier score bounded between 0 and 100. The weights are 60% conference, 15% regional, and 25% division. The app rescales those weights when coverage is incomplete and uses the highest-scoring event and season. Athletes see the comparison on the program page. Coaches see it with shared marks in search and applications. Expand **Annual qualifying marks** to view the individual cutoffs and official sources.
+
+### Import a results refresh
+
+Use the same database path as the server. Either input can be refreshed independently. A combined import validates both files and commits them together. Reimporting a year, meet tier, group, category, and event updates that benchmark. Use the complete official advancement results for each benchmark you refresh.
+
+```sh
+python3 app.py --db tracker.sqlite3 \
+  --import-championship-results results.csv \
+  --import-championship-affiliations affiliations.csv
+```
+
+The results CSV uses these columns. The following row is fictional.
+
+```csv
+year,season,division,tier,group_id,category,event,meet_id,round,source_url,mark,advancement
+2026,outdoor,NCAA DIII,conference,ridgeline,Women,800m,example-2026,Preliminaries,https://results.example.test/2026,2:17.80,time
+```
+
+- Use `indoor` or `outdoor`, `Women` or `Men`, an event name from the app, and the program's verified division name. Use seconds or `mm:ss` for times, meters for field marks, and points for combined events.
+- At the `conference` tier, import the round that advances athletes to the conference final. At the `regional` tier, import the round that advances athletes to the national meet. At the `division` tier, import the round that advances athletes to the national event final. Use stable lower-case `group_id` values for conferences and regions and a blank `group_id` for division rows. Give all rows for one benchmark the same official meet ID, round, and source URL.
+- Use `place` for automatic qualifiers, `time` for qualifiers on time, `advanced` for confirmed qualifiers with no published method, and `eliminated` for the rest. Leave the mark blank for an eliminated athlete with no valid mark. The importer stores the least competitive qualifying mark and, when published, the last time qualifier. Record a straight final or a canceled advancement round with a single `unavailable` row and a blank mark.
+
+The affiliation CSV maps stable group IDs to the school name used for coach verification. A blank region covers seasons with no applicable regional round. Use a blank group when its affiliation cannot be confirmed. The following row is fictional.
+
+```csv
+year,season,division,school,category,conference_id,region_id,source_url
+2026,outdoor,NCAA DIII,Ridgeline College,Women,ridgeline,,https://results.example.test/2026-membership
+```
+
+### Request automated TFRRS access
+
+Email `info@directathletics.com` for written permission and ask for an approved read-only API, data feed, or scheduled export. Describe TrackSpot's recruiting use and request the 2022–2026 championship backfill, ongoing results and corrections, round IDs, official marks, and advancement status. Ask to store and display derived benchmarks and use them in Scoring. Request a sample, update schedule, attribution terms, and any access limits. TrackSpot imports authorized data through the CSV interface above. A direct connector depends on the approved delivery format. [TFRRS Terms of Use](https://www.tfrrs.org/tos.html)
 
 ## GitHub
 

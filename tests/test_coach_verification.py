@@ -1,6 +1,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import date
 from http.cookies import SimpleCookie
 from io import BytesIO, StringIO
 import json
@@ -131,6 +132,88 @@ class ApplicationSharingTest(TrackerTestCase):
             _, account = self.request('register-coach', {'email': affiliation['email'], 'code': invitation['code'],
                                                          'password': PASSWORD})
             yield account['session']
+
+    def add_outdoor_cutoffs(self, division):
+        with closing(app.connect()) as db, db:
+            years = app.championships.ChampionshipHistory(db, date.today()).years['outdoor']
+            db.executemany('INSERT INTO championship_benchmarks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                           [(year, 'outdoor', division.lower(), 'division', '', 'Women', '800m',
+                             f'meet{year}', 'Preliminaries', 'https://results.example.test', 140, 140) for year in years])
+
+    def test_seasonal_marks_and_championship_fit_follow_sharing(self):
+        athlete = self.athlete()
+        coach, _ = self.programs()
+        program, *_ = self.state(athlete)['programs']
+        self.request('save', {'category': 'Women', 'events': {'800m': 143}, 'scores': {}}, coach)
+        self.add_outdoor_cutoffs(program['level'])
+
+        profile = {**self.state(athlete)['data'], 'marks': {'800m': 150}, 'discover': True,
+                   'search_visible': ['marks', 'overall']}
+        self.request('save', profile, athlete)
+        self.request('submit', {'id': program['id'], 'confirm_full_profile': True}, athlete)
+        current, = self.state(coach)['submissions']
+        self.assertEqual(current['details']['marks'], {'800m': 150})
+        self.assertIsNone(current['scores']['athletic'])
+
+        profile.update(marks={}, seasonal_marks={'indoor': {'800m': '2:30'}, 'outdoor': {'800m': '2:21'}})
+        self.request('save', profile, athlete)
+        refreshed = self.state(athlete)
+        self.assertEqual(refreshed['data']['seasonal_marks'], {'indoor': {'800m': 150}, 'outdoor': {'800m': 141}})
+        fit = refreshed['programs'][0]['athletic_fit']
+        self.assertEqual((fit['event'], fit['season'], fit['score']), ('800m', 'outdoor', 77.1))
+        saved = self.state(coach)
+        application, = saved['submissions']
+        result, = saved['athletes']
+        self.assertEqual(application['scores']['overall'], 100)
+        self.assertEqual(application['athletic_fit'], fit)
+        self.assertEqual(result['athletic_fit'], fit)
+        self.assertEqual(result['details']['seasonal_marks'], refreshed['data']['seasonal_marks'])
+        self.assertEqual(result['disciplines'], ['Middle distance'])
+
+        profile.pop('seasonal_marks')
+        self.request('save', {**profile, 'search_visible': ['overall']}, athlete)
+        result, = self.state(coach)['athletes']
+        self.assertEqual(result['details'], {})
+        self.assertEqual(result['scores'], {})
+        self.assertNotIn('athletic_fit', result)
+        self.assertEqual(self.state(athlete)['data']['seasonal_marks'], refreshed['data']['seasonal_marks'])
+
+    def test_coaches_can_switch_either_recruiting_score_off_for_their_program(self):
+        athlete = self.athlete()
+        coach, other_coach = self.programs()
+        program, other = self.state(athlete)['programs']
+        self.add_outdoor_cutoffs(program['level'])
+        standards = {'category': 'Women', 'events': {'800m': 125}, 'scores': {'overall': 95}}
+        self.request('save', standards, coach)
+        profile = {**self.state(athlete)['data'], 'seasonal_marks': {'outdoor': {'800m': 143}},
+                   'discover': True, 'search_visible': ['marks', 'overall']}
+        self.request('save', profile, athlete)
+        self.request('submit', {'id': program['id'], 'confirm_full_profile': True}, athlete)
+
+        def check(athletic, overall):
+            options = {'athletic': athletic, 'overall': overall}
+            state = self.state(coach)
+            self.assertEqual(state['data']['recruiting_scores'], options)
+            application, = state['submissions']
+            search, = state['athletes']
+            for item in (application, search):
+                self.assertEqual(('athletic' in item['scores'], 'overall' in item['scores']), (athletic, overall))
+                self.assertEqual(item['scores'].get('athletic'), 71.4 if athletic else None)
+                self.assertEqual(item['scores'].get('overall'), 85.6 if overall else None)
+                self.assertEqual('athletic_fit' in item, athletic)
+            self.assertEqual(application['status'], 'Not currently viable')
+            by_id = {item['id']: item for item in self.state(athlete)['programs']}
+            self.assertEqual('athletic_fit' in by_id[program['id']], athletic)
+            self.assertIn('athletic_fit', by_id[other['id']])
+            self.assertEqual(self.state(other_coach)['data']['recruiting_scores'], {'athletic': True, 'overall': True})
+
+        check(True, True)
+        self.request('save-recruiting-scores', {'athletic': False, 'overall': False}, athlete, 403)
+        self.request('save-recruiting-scores', {'athletic': 'false', 'overall': True}, coach, 400)
+        for athletic, overall in ((False, True), (True, False), (False, False), (True, True)):
+            self.request('save-recruiting-scores', {'athletic': athletic, 'overall': overall}, coach)
+            self.request('save', {**standards, 'category': 'Men'}, coach)
+            check(athletic, overall)
 
     def test_new_application_shares_the_full_profile_with_the_receiving_program(self):
         athlete = self.athlete()

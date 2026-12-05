@@ -7,9 +7,11 @@ const brand = document.querySelector('.brand');
 const themeToggle = document.querySelector('#theme-toggle');
 const currentYear = new Date().getFullYear();
 const labels = {academic:'Academic index', overall:'Program recruit score',
-  athletic:'Athletic fit', marks:'Event marks', gpa:'GPA', sat:'SAT', act:'ACT', contact:'Contact information',
+  athletic:'Scoring', marks:'Event marks', gpa:'GPA', sat:'SAT', act:'ACT', contact:'Contact information',
   background:'Athlete background', height_inches:'Height'};
 const statusOptions = ['Submitted', 'Interested', 'Closed', 'Offered'];
+const trackSeasons = {indoor:'Indoor', outdoor:'Outdoor'};
+const benchmarkTiers = {conference:'Conference final', regional:'Regional advancement', division:'Division final'};
 let state, mode = 'athlete', standardsCategory, issuedCode;
 let passwordRecovery = {email:'',enterCode:false,signIn:'#signin'};
 
@@ -353,30 +355,46 @@ function formatGpa(value) {
 
 const fallSeason = year => 'Fall ' + year;
 
-function eventEditor(title, entries) {
+function eventEditor(title, entries, seasonal) {
   const rows = div('event-rows');
-  function add(event, value) {
+  function add(event, value, season) {
     const choice = select('event',Object.keys(state.events),event);
+    choice.setAttribute('aria-label','Event');
+    const trackSeason = seasonal && el('select',{name:'track_season',required:true,'aria-label':'Season'},
+      season === 'unassigned' ? el('option',{value:'unassigned'},'Season unassigned')
+        : el('option',{value:'',disabled:true},'Select a season'),
+      Object.entries(trackSeasons).map(([key,label]) => el('option',{value:key},label)));
+    if (trackSeason) trackSeason.value = season ?? '';
     const unit = el('span',{},'');
     const update = () => {unit.textContent = state.events[choice.value] === 'seconds'
       ? 'Seconds or mm:ss' : state.events[choice.value];};
     choice.addEventListener('change',update);
     update();
-    const row = div('row', field('Event',choice),
-      field(unit,input('mark',state.events[event] === 'seconds' ? formatDecimal(value,2) : value,{required:true})), button('Remove',() => row.remove()));
+    const row = div(seasonal ? 'row track-event-row' : 'row',field('Event',choice),
+      trackSeason ? field('Season',trackSeason) : null,
+      field(unit,input('mark',state.events[event] === 'seconds' ? formatDecimal(value,2) : value,{required:true})),
+      button('Remove',() => row.remove()));
     rows.append(row);
+    return choice;
   }
-  Object.entries(entries).forEach(([event,value]) => add(event,value));
-  return el('fieldset',{},el('legend',{},title),rows,button('Add event',() => add(undefined,'')));
+  Object.entries(seasonal ?? {}).forEach(([season,marks]) => {
+    Object.entries(marks).forEach(([event,value]) => add(event,value,season));
+  });
+  Object.entries(entries).forEach(([event,value]) => add(event,value,'unassigned'));
+  return el('fieldset',{},el('legend',{},title),
+    seasonal ? el('p',{class:'muted'},'Add an indoor and an outdoor PR for the same event. Assign a season to older PRs to use them for Scoring.') : null,
+    rows,button('Add event',() => add(undefined,'').focus()));
 }
-function eventValues(target) {
-  const result = {};
+function eventValues(target, bySeason = false) {
+  const marks = {}, seasonal_marks = {};
   for (const row of target.querySelectorAll('.event-rows .row')) {
     const key = row.querySelector('[name=event]').value;
-    if (key in result) throw new Error('Enter only one mark per event.');
-    result[key] = row.querySelector('[name=mark]').value;
+    const season = row.querySelector('[name=track_season]')?.value;
+    const entries = trackSeasons[season] ? (seasonal_marks[season] ??= {}) : marks;
+    if (key in entries) throw new Error(bySeason ? 'Enter one mark per event for each season.' : 'Enter only one mark per event.');
+    entries[key] = row.querySelector('[name=mark]').value;
   }
-  return result;
+  return bySeason ? {marks,seasonal_marks} : marks;
 }
 function coachSearchSharing(profile) {
   return el('fieldset',{},el('legend',{},'Coach search'),
@@ -384,7 +402,7 @@ function coachSearchSharing(profile) {
     el('label',{class:'check block'},input('discover','yes',{type:'checkbox',checked:profile.discover}),'List me in coach search'),
     div('fields',Object.entries(labels).filter(([key]) => key !== 'athletic').map(([key,label]) =>
       el('label',{class:'check'},input('search_visible',key,{type:'checkbox',checked:profile.search_visible.includes(key)}),label))),
-    el('p',{class:'muted section'},'Sharing event marks also shares event groups. Sharing your program recruit score requires sharing the marks or academic index the program uses.'));
+    el('p',{class:'muted section'},'Sharing event marks shares event groups and your Scoring result where the program enables it. Sharing your Program recruit score requires sharing the marks or academic index the program uses.'));
 }
 
 function headshotImage(src, alt) {
@@ -468,7 +486,7 @@ function athleteProfile(account) {
     if (!height_feet && height_remainder) throw new Error('Enter the feet for your height.');
     return send('save',{
       ...data, headshot, height_inches:height_feet ? Number(height_feet)*12 + Number(height_remainder) : null,
-      marks:eventValues(target), discover:target.discover.checked,
+      ...eventValues(target,true), discover:target.discover.checked,
       search_visible:new FormData(target).getAll('search_visible')
     },'Profile saved.');
   };
@@ -480,7 +498,7 @@ function athleteProfile(account) {
     div('fields',field('Display name',input('name',d.name,{required:true,maxlength:80})),
       field('Competition category',select('category',state.categories,d.category)),
       field('Target division',select('level',state.levels,d.level))),
-    eventEditor('Personal records (PRs)',d.marks),
+    eventEditor('Personal records (PRs)',d.marks,d.seasonal_marks ?? {}),
     el('fieldset',{},el('legend',{},'Headshot and height (optional)'),
       div('fields',div('headshot-picker',preview,field('Headshot',photo),
         el('small',{},'Anyone with the link can view your saved headshot. JPG, PNG, or WebP up to 10 MB.'),remove),
@@ -510,6 +528,23 @@ function standardsSelector(program) {
   control.addEventListener('change',() => {standardsCategory = control.value;});
   return control;
 }
+function recruitingScoreSettings(options) {
+  const scores = [
+    ['athletic','Compares PRs with championship benchmarks.'],
+    ['overall','Uses your saved event and academic standards. The recruit score minimum applies while enabled.']
+  ];
+  return div('card',el('h2',{},'Recruiting scores'),
+    el('p',{class:'muted'},'These settings apply to all competition categories in your program.'),
+    form(data => send('save-recruiting-scores',{
+      athletic:data.athletic === 'on', overall:data.overall === 'on'
+    },'Recruiting score settings saved.'),
+    ...scores.map(([key,description]) => el('label',{class:'score-setting'},
+      el('span',{class:'score-setting-copy'},el('strong',{id:`score-label-${key}`},labels[key]),
+        el('small',{id:`score-description-${key}`,class:'muted'},description)),
+      input(key,'on',{type:'checkbox',role:'switch',checked:options[key],
+        'aria-labelledby':`score-label-${key}`,'aria-describedby':`score-description-${key}`}))),
+    submit('Save score settings')));
+}
 function coachStandards(d) {
   const category = standardsSelector(d);
   const editors = Object.fromEntries(state.categories.map(key => {
@@ -537,18 +572,30 @@ const badge = (text, discipline) => el('span',{
 const disciplineBadge = discipline => badge(discipline, discipline);
 const eventDiscipline = event => Object.keys(state.disciplines).find(
   discipline => state.disciplines[discipline].includes(event));
-const eventBadge = (event, value) => badge(event + ' · ' + displayMark(event,value), eventDiscipline(event));
+const eventBadge = (event, value, season) => badge(
+  [event,trackSeasons[season] ?? 'Season unassigned',displayMark(event,value)].join(' · '),eventDiscipline(event));
+
+function profileMarks(details = {}) {
+  const marks = Object.entries(details.marks ?? {}).map(([event,value]) => ({event,value}));
+  for (const [season,entries] of Object.entries(details.seasonal_marks ?? {})) {
+    marks.push(...Object.entries(entries).map(([event,value]) => ({event,value,season})));
+  }
+  return marks;
+}
+
+function eventBadges(details) {
+  return profileMarks(details).map(({event,value,season}) => eventBadge(event,value,season));
+}
 
 function metrics(item) {
   const parts = [
     ...(item.disciplines || []).map(disciplineBadge),
     ...Object.entries(item.scores || {}).filter(([key]) => labels[key]).map(([key,value]) =>
-      badge(labels[key] + ' ' + (value == null ? 'unavailable' : value + '/100')))
+      badge(labels[key] + ' ' + (value == null ? 'unavailable' : value + '/100'))),
+    ...eventBadges(item.details)
   ];
   for (const [key,value] of Object.entries(item.details || {})) {
-    if (key === 'marks') {
-      parts.push(...Object.entries(value).map(([event,mark]) => eventBadge(event,mark)));
-    } else if (labels[key] && value != null && value !== '') {
+    if (key !== 'marks' && labels[key] && value != null && value !== '') {
       parts.push(el('p',{class:'detail'},labels[key] + ' · ' + profileValue(key,value)));
     }
   }
@@ -595,6 +642,30 @@ function profileScore(key, score) {
     el('strong',{},score == null ? '—' : score));
 }
 
+function benchmarkDetails(fit) {
+  const unit = state.events[fit.event];
+  const suffix = {seconds:'s',meters:'m',points:'pts'}[unit];
+  const difference = gap => {
+    if (gap === 0) return 'matches the benchmark';
+    const direction = unit === 'seconds' ? (gap < 0 ? 'faster' : 'slower') : (gap < 0 ? 'above' : 'below');
+    const magnitude = Math.round(Math.abs(gap) * 10000) / 10000;
+    return `${magnitude ? formatDecimal(magnitude,2) : '<0.0001'} ${suffix} ${direction}`;
+  };
+  const tiers = fit.benchmarks.map(({tier,mark,seasons,gap,weight}) => {
+    const label = benchmarkTiers[tier];
+    const annual = seasons.map(({year,mark,time_qualifier,source}) => el('li',{},
+      link(String(year),source,{target:'_blank',rel:'noopener noreferrer','aria-label':`${year} ${label} results`}),
+      el('span',{},displayMark(fit.event,mark)),
+      time_qualifier != null ? el('small',{},`Last time qualifier ${displayMark(fit.event,time_qualifier)}`) : null));
+    return el('li',{},el('strong',{},`${label} · ${displayMark(fit.event,mark)}`),
+      el('small',{},`${difference(gap)} · ${seasons.length} seasons · ${weight}% weight`),
+      el('details',{},el('summary',{},'Annual qualifying marks'),el('ul',{class:'benchmark-seasons'},annual)));
+  });
+  return div('benchmark-details',
+    el('p',{},el('strong',{},`${trackSeasons[fit.season]} ${fit.event}`),` · PR ${displayMark(fit.event,fit.mark)}`),
+    el('ul',{},tiers));
+}
+
 function coachProfile(account, source, id) {
   const submitted = account.submissions.find(item => item.id === id);
   const applicationView = source !== 'search';
@@ -613,7 +684,7 @@ function coachProfile(account, source, id) {
     high_school:'High school',club_team:'Club team',hometown:'Hometown',graduation_year:'Graduation year',
     target_division:'Target division',height_inches:labels.height_inches,gpa:labels.gpa,sat:labels.sat,act:labels.act,
   });
-  const marks = Object.entries(item.details.marks ?? {}).map(([event,mark]) => eventBadge(event,mark));
+  const marks = eventBadges(item.details);
   const moreInfo = el('section',{id:'profile-info',class:'profile-info',hidden:true,'aria-label':'More athlete information'},
     background.length ? el('dl',{class:'profile-facts'},background) : null,
     marks.length ? div('profile-marks',el('h3',{},'Event marks'),marks) : null,
@@ -635,7 +706,11 @@ function coachProfile(account, source, id) {
       applicationView ? div('profile-meta',
         div('profile-season',el('small',{},'Team season'),el('strong',{},season == null ? '—' : fallSeason(season))),
         item.needs_review ? reviewIndicator() : null) : null),
-    div('profile-summary',profileScore('academic',item.scores.academic),profileScore('athletic',item.scores.athletic),toggle),
+    div('profile-summary',profileScore('academic',item.scores.academic),
+      account.data.recruiting_scores.athletic ? profileScore('athletic',item.scores.athletic) : null,toggle),
+    item.athletic_fit ? benchmarkDetails(item.athletic_fit) : null,
+    Object.hasOwn(item.scores,'athletic') && item.scores.athletic == null
+      ? el('p',{class:'muted'},'Insufficient benchmark data for shared, season-labeled PRs.') : null,
     moreInfo,
     el('section',{class:'profile-contact','aria-labelledby':'profile-contact-heading'},
       el('h3',{id:'profile-contact-heading'},'Contact Info'),
@@ -700,7 +775,11 @@ function collegeProfile(account, id) {
     div('card',div('block',affiliationTags(program)),el('h2',{},'About the program'),
       el('p',{class:'program-description'},program.description || 'This program hasn’t posted a description yet.'),
       program.website ? link('Official website',program.website,{target:'_blank',rel:'noopener noreferrer'}) : null,
-      div('section',submitToProgram(account,program)))];
+      div('section',submitToProgram(account,program))),
+    Object.hasOwn(program,'athletic_fit') ? div('card',el('h2',{},labels.athletic),
+      program.athletic_fit ? div('',el('strong',{class:'score'},program.athletic_fit.score + '/100'),
+        benchmarkDetails(program.athletic_fit))
+        : el('p',{class:'muted'},'Insufficient benchmark data for your indoor or outdoor PRs. ',link('Edit PRs','#profile'))) : null];
 }
 
 function directory(account, coach) {
@@ -710,11 +789,15 @@ function directory(account, coach) {
     const term = query.value.trim().toLowerCase();
     const items = (coach ? account.athletes : account.programs).filter(item =>
       [item.name,item.level,item.category,item.location,item.conference,item.region,
-        ...Object.keys(item.details?.marks || {}),...(item.disciplines || [])]
+        ...profileMarks(item.details).map(({event}) => event),...(item.disciplines || [])]
         .some(value => value?.toLowerCase().includes(term)));
+    if (coach && account.data.recruiting_scores.overall) {
+      sortByScore(items,'overall',account.data.recruiting_scores.athletic);
+    }
     results.replaceChildren(...items.map(item => {
       if (coach) return div('card',el('h3',{},profileLink(item,'search')),metrics(item));
       return div('card',el('h3',{},link(item.name,'#program/' + item.id)),affiliationTags(item),
+        item.athletic_fit ? badge(labels.athletic + ' ' + item.athletic_fit.score + '/100') : null,
         item.location ? el('p',{class:'muted'},item.location) : null,
         div('section',submitToProgram(account,item)));
     }));
@@ -726,8 +809,10 @@ function directory(account, coach) {
 }
 function displayMark(event, value) {
   if (state.events[event] === 'seconds' && value >= 60) {
-    const hundredths = Math.round(value * 100);
-    return Math.floor(hundredths / 6000) + ':' + ((hundredths % 6000) / 100).toFixed(2).padStart(5,'0');
+    const tenThousandths = Math.round(value * 10000);
+    const remainder = (tenThousandths % 600000) / 10000;
+    const display = formatDecimal(remainder,2);
+    return Math.floor(tenThousandths / 600000) + ':' + (remainder < 10 ? '0' : '') + display;
   }
   return state.events[event] === 'meters' ? value + ' m' : state.events[event] === 'points' ? value + ' pts' : formatDecimal(value,2) + ' s';
 }
@@ -781,6 +866,16 @@ function fitGauge(key, label, score) {
     el('small',{},label));
 }
 
+function sortByScore(items, key, breakTiesWithScoring = false) {
+  const incomplete = breakTiesWithScoring && key === 'overall'
+    ? new Set(items.filter(item => item.scores.athletic == null).map(item => item.scores.overall)) : null;
+  items.sort((a,b) => {
+    const difference = (b.scores[key] ?? -1) - (a.scores[key] ?? -1);
+    if (difference || !incomplete || a.scores.overall == null || incomplete.has(a.scores.overall)) return difference;
+    return b.scores.athletic - a.scores.athletic;
+  });
+}
+
 function coachList(account, team) {
   const items = team ? account.submissions.filter(item => account.roster[item.id]) : account.submissions;
   const yearFor = item => Number(item.created.slice(0,4));
@@ -789,8 +884,12 @@ function coachList(account, team) {
     .sort((a,b) => b-a);
   const year = select('season',seasons,team ? currentYear : seasons[0]);
   const filter = select('discipline',['All disciplines',...disciplines]);
+  const options = account.data.recruiting_scores;
+  const scoreSorts = {'Highest academic fit':'academic'};
+  if (options.athletic) scoreSorts['Highest Scoring'] = 'athletic';
+  if (options.overall) scoreSorts['Highest Program recruit score'] = 'overall';
   const sort = select('sort',team ? ['Name A–Z','Name Z–A'] :
-    ['Most recent','Name A–Z','Highest athletic fit','Highest academic fit']);
+    ['Most recent','Name A–Z',...Object.keys(scoreSorts)]);
   const list = el('ul',{class:'recruit-list'});
   function update() {
     const season = Number(year.value);
@@ -799,18 +898,19 @@ function coachList(account, team) {
       (filter.value === 'All disciplines' || item.disciplines.includes(filter.value)));
     if (sort.value.startsWith('Name')) {
       visible.sort((a,b) => a.name.localeCompare(b.name) * (sort.value === 'Name A–Z' ? 1 : -1));
-    } else if (sort.value.startsWith('Highest')) {
-      const key = sort.value === 'Highest academic fit' ? 'academic' : 'athletic';
-      visible.sort((a,b) => (b.scores[key] ?? -1) - (a.scores[key] ?? -1));
+    } else if (scoreSorts[sort.value]) {
+      sortByScore(visible,scoreSorts[sort.value],options.athletic);
     }
     list.replaceChildren(...visible.map(item => {
-      const marks = Object.entries(item.details.marks || {}).map(([event,value]) => eventBadge(event,value));
+      const marks = eventBadges(item.details);
       return el('li',{class:team ? 'recruit-row' : 'recruit-row applicant-row'},
         div('recruit-name',!team && item.needs_review ? reviewIndicator() : null,
           profileLink(item,team ? 'team' : 'submissions')),
         div('disciplines',item.disciplines.length ? item.disciplines.map(disciplineBadge) : badge('Unlisted')),
         team ? div('recruit-marks',marks.length ? marks : el('small',{},'No shared marks'))
-             : div('recruit-scores',fitGauge('athletic','Athletic fit',item.scores.athletic),
+             : div('recruit-scores',
+               options.athletic ? fitGauge('athletic',labels.athletic,item.scores.athletic) : null,
+               options.overall ? fitGauge('overall',labels.overall,item.scores.overall) : null,
                fitGauge('academic','Academic fit',item.scores.academic)),
         team ? button('Remove',() => {
           if (window.confirm('Remove ' + item.name + ' from the ' + season + ' roster?')) {
@@ -906,7 +1006,7 @@ function render() {
   const content = {
     dashboard:() => coachDashboard(account),
     'edit-program':() => [heading('Edit program page'),programPageEditor(account.data)],
-    standards:() => [heading('Standards'),coachStandards(account.data)],
+    standards:() => [heading('Standards'),recruitingScoreSettings(account.data.recruiting_scores),coachStandards(account.data)],
     submissions:() => coach ? coachList(account,false) : [heading('Submissions'),submissions(account)],
     team:() => coachList(account,true),
     search:() => [heading('Athlete search'),directory(account,true)],

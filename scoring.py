@@ -5,6 +5,7 @@ from collections import defaultdict
 
 LEVELS = ('NCAA DI', 'NCAA DII', 'NCAA DIII', 'NAIA', 'NJCAA')
 CATEGORIES = ('Women', 'Men')
+TRACK_SEASONS = ('indoor', 'outdoor')
 EVENTS = dict.fromkeys(('55m', '60m', '100m', '200m', '300m', '400m', '500m', '600m',
     '800m', '1000m', '1500m', '1600m', 'Mile', '3000m', '3200m', '2 Mile', '5000m',
     '10000m', '55m Hurdles', '60m Hurdles', '100m Hurdles', '110m Hurdles',
@@ -29,6 +30,15 @@ DISCIPLINES = {
 
 def disciplines(marks):
     return [label for label, events in DISCIPLINES.items() if any(event in marks for event in events)]
+
+
+def best_marks(profile):
+    marks = dict(profile['marks'])
+    for seasonal in profile.get('seasonal_marks', {}).values():
+        for event, value in seasonal.items():
+            best = min if EVENTS[event] == 'seconds' else max
+            marks[event] = best(marks.get(event, value), value)
+    return marks
 
 
 def number(value, low, high):
@@ -67,7 +77,7 @@ def load_cohorts(path):
 
 def scores(profile, level, cohorts):
     percentiles = []
-    for event, value in profile['marks'].items():
+    for event, value in best_marks(profile).items():
         cohort = cohorts.get((level, profile['category'], event))
         if cohort:
             lower_is_better = EVENTS[event] == 'seconds'
@@ -100,8 +110,8 @@ def program_for_category(program, category):
     return {**program, **standards, 'category': category}
 
 
-def program_fit(profile, program):
-    """Evaluate the athlete's closest event match and any academic requirement."""
+def program_fit(profile, program, *, score_enabled=True):
+    """Screen against coach standards and calculate the recruit score when enabled."""
     if profile['category'] != program['category']:
         return None, 'Needs review'
 
@@ -113,8 +123,9 @@ def program_fit(profile, program):
 
     if program['events']:
         event_gaps = []
+        marks = best_marks(profile)
         for event, cutoff in program['events'].items():
-            value = profile['marks'].get(event)
+            value = marks.get(event)
             if value is not None:
                 shortfall = value - cutoff if EVENTS[event] == 'seconds' else cutoff - value
                 event_gaps.append(round(100 * shortfall / cutoff, 9))
@@ -122,9 +133,9 @@ def program_fit(profile, program):
 
     known_gaps = [max(0, gap) for gap in gaps if gap is not None]
     complete = bool(gaps) and len(known_gaps) == len(gaps)
-    recruit_score = 100 - min(100, max(known_gaps)) if complete else None
+    recruit_score = 100 - min(100, max(known_gaps)) if complete and score_enabled else None
 
-    fit_minimum = program['scores'].get('overall')
+    fit_minimum = program['scores'].get('overall') if score_enabled else None
     screening_gaps = gaps.copy()
     if fit_minimum is not None:
         screening_gaps.append(None if recruit_score is None else fit_minimum - recruit_score)
