@@ -7,13 +7,18 @@ import hashlib
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
+from threading import Thread
 import time
 from urllib.parse import urlsplit
 
+import athlete_signup
+import headshots
+import password_reset
 from scoring import (
     CATEGORIES, DISCIPLINES, EVENTS, LEVELS, academic_index, disciplines, mark, number,
     program_fit, program_for_category, standards_by_category,
@@ -22,9 +27,13 @@ from scoring import (
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'tracker.sqlite3'
 DEMO = False
-FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall', 'background')
+RESET_SMTP = None
+PUBLIC_URL = 'http://127.0.0.1:8000'
+FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall', 'background', 'height_inches')
 REVIEW_STATUSES = ('Submitted', 'Interested', 'Closed', 'Offered')
 BACKGROUND_FIELDS = ('high_school', 'club_team', 'hometown', 'graduation_year')
+SUPPORT_STATUSES = ('Open', 'In progress', 'Resolved')
+COACH_CODE_LIFETIME = 7 * 86400
 
 
 def connect():
@@ -39,7 +48,7 @@ def initialize():
         db.executescript("""
         CREATE TABLE IF NOT EXISTS users (
           id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, hash TEXT NOT NULL,
-          role TEXT NOT NULL, data TEXT NOT NULL
+          role TEXT NOT NULL, data TEXT NOT NULL, coach_verified_at INTEGER, email_verified_at INTEGER
         );
         CREATE TABLE IF NOT EXISTS sessions (
           token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
@@ -55,8 +64,49 @@ def initialize():
           PRIMARY KEY (athlete, coach, season),
           FOREIGN KEY (athlete, coach) REFERENCES submissions(athlete, coach) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS coach_requests (
+          id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, school TEXT NOT NULL,
+          created INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'Pending'
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS pending_coach_request
+          ON coach_requests(email) WHERE status = 'Pending';
+        CREATE TABLE IF NOT EXISTS coach_codes (
+          id INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL, email TEXT NOT NULL,
+          school TEXT NOT NULL, level TEXT NOT NULL, conference TEXT NOT NULL, region TEXT NOT NULL,
+          category TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+          issued_by INTEGER NOT NULL REFERENCES users(id), used_at INTEGER, revoked_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS coach_codes_email ON coach_codes(email);
+        CREATE TABLE IF NOT EXISTS support_issues (
+          id INTEGER PRIMARY KEY, reporter INTEGER REFERENCES users(id), email TEXT NOT NULL,
+          subject TEXT NOT NULL, description TEXT NOT NULL, created INTEGER NOT NULL,
+          updated INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'Open', reply TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS athlete_signup_links (
+          digest TEXT PRIMARY KEY, email TEXT NOT NULL, address TEXT NOT NULL,
+          created INTEGER NOT NULL, expires INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS athlete_signup_email ON athlete_signup_links(email, created);
+        CREATE INDEX IF NOT EXISTS athlete_signup_address ON athlete_signup_links(address, created);
+        CREATE INDEX IF NOT EXISTS athlete_signup_expires ON athlete_signup_links(expires);
+        CREATE TABLE IF NOT EXISTS athlete_headshots (
+          athlete INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          image BLOB NOT NULL, public_id TEXT NOT NULL
+        );
         """)
+        password_reset.initialize(db)
         db.execute('BEGIN IMMEDIATE')
+        user_columns = {column['name'] for column in db.execute('PRAGMA table_info(users)')}
+        for column in ('coach_verified_at', 'email_verified_at'):
+            if column not in user_columns:
+                db.execute(f'ALTER TABLE users ADD COLUMN {column} INTEGER')
+        headshot_columns = {column['name'] for column in db.execute('PRAGMA table_info(athlete_headshots)')}
+        if 'public_id' not in headshot_columns:
+            db.execute('ALTER TABLE athlete_headshots ADD COLUMN public_id TEXT')
+            photos = db.execute('SELECT athlete FROM athlete_headshots').fetchall()
+            db.executemany('UPDATE athlete_headshots SET public_id = ? WHERE athlete = ?',
+                           ((secrets.token_urlsafe(24), photo['athlete']) for photo in photos))
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS athlete_headshot_public_id ON athlete_headshots(public_id)')
         columns = {column['name'] for column in db.execute('PRAGMA table_info(submissions)')}
         if 'accepted_season' not in columns:
             db.execute('ALTER TABLE submissions ADD COLUMN accepted_season INTEGER')
@@ -67,6 +117,16 @@ def initialize():
 
 def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
+
+
+def validate_password(password):
+    if not isinstance(password, str) or not 12 <= len(password) <= 128:
+        raise ValueError('Use a password of 12 to 128 characters.')
+
+
+def new_password_hash(password):
+    salt = secrets.token_hex(16)
+    return salt + ':' + password_hash(password, salt)
 
 
 def clean(value, maximum, required=False):
@@ -116,6 +176,7 @@ def save_profile(data):
         'high_school': clean(data.get('high_school', ''), 120),
         'club_team': clean(data.get('club_team', ''), 120),
         'hometown': clean(data.get('hometown', ''), 120),
+        'height_inches': optional(data.get('height_inches'), 24, 119, True),
         'graduation_year': optional(data.get('graduation_year'), 1900, 9999, True),
         'expected_season': optional(data.get('expected_season'), 1900, 9999, True),
         'discover': data.get('discover') is True,
@@ -127,7 +188,7 @@ def save_program(data):
     return {
         'name': clean(data['name'], 100, True),
         'category': option(data['category'], CATEGORIES),
-        'level': option(data['level'], LEVELS),
+        'level': clean(data['level'], 100, True),
         'events': {option(event, EVENTS): mark(value, EVENTS[event])
                    for event, value in data['events'].items()},
         'scores': {option(key, ('academic', 'overall')): number(value, 0, 100)
@@ -140,6 +201,8 @@ def program_page(program):
     return {
         'name': program['name'],
         'level': program['level'],
+        'conference': program.get('conference', ''),
+        'region': program.get('region', ''),
         **{key: program.get('page', {}).get(key, '') for key in ('location', 'description', 'website')},
     }
 
@@ -158,28 +221,120 @@ def save_program_page(data):
     }
 
 
-def create_account(db, email, password, role, data):
+def account_email(email):
     email = clean(email, 254, True).lower()
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
         raise ValueError('Enter an email address.')
-    if not isinstance(password, str) or not 12 <= len(password) <= 128:
-        raise ValueError('Use a password of 12 to 128 characters.')
-    salt = secrets.token_hex(16)
+    return email
+
+
+def create_account(db, email, password, role, data):
+    email = account_email(email)
+    validate_password(password)
     try:
         cursor = db.execute('INSERT INTO users(email, hash, role, data) VALUES (?, ?, ?, ?)',
-                            (email, salt + ':' + password_hash(password, salt), role, json.dumps(data)))
+                            (email, new_password_hash(password), role, json.dumps(data)))
     except sqlite3.IntegrityError:
         raise ValueError('An account already uses this email.') from None
     return cursor.lastrowid
 
 
-def project(profile, allowed):
-    details = {key: profile.get(key) for key in ('marks', 'gpa', 'sat', 'act', 'contact') if key in allowed}
+def start_session(db, previous, user_id):
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    db.execute('DELETE FROM sessions WHERE token = ? OR expires <= ?', (previous, now))
+    db.execute('INSERT INTO sessions VALUES (?, ?, ?)', (token, user_id, now + 86400))
+    return 'session=' + token + '; Max-Age=86400'
+
+
+def request_coach_code(db, data):
+    email = account_email(data['email'])
+    name = clean(data['name'], 80, True)
+    school = clean(data['school'], 100, True)
+    account = db.execute('SELECT role, coach_verified_at FROM users WHERE email = ?', (email,)).fetchone()
+    if account is None or (account['role'] == 'coach' and account['coach_verified_at'] is None):
+        db.execute('INSERT OR IGNORE INTO coach_requests (email, name, school, created) VALUES (?, ?, ?, ?)',
+                   (email, name, school, int(time.time())))
+
+
+def issue_coach_code(db, admin, data):
+    email = account_email(data['email'])
+    school = clean(data['school'], 100, True)
+    level = clean(data['level'], 100, True)
+    conference = clean(data['conference'], 100, True)
+    region = clean(data['region'], 100, True)
+    category = option(data['category'], CATEGORIES)
+    account = db.execute('SELECT role, data, coach_verified_at FROM users WHERE email = ?', (email,)).fetchone()
+    if account:
+        if account['role'] != 'coach' or account['coach_verified_at'] is not None:
+            raise ValueError('This email already belongs to an active account.')
+        saved_school = json.loads(account['data'])['name']
+        if saved_school.casefold().split() != school.casefold().split():
+            raise ValueError(f'Use the school on the existing coach account ({saved_school}).')
+
+    code = secrets.token_hex(16)
+    now = int(time.time())
+    db.execute('UPDATE coach_codes SET revoked_at = ? WHERE email = ? AND used_at IS NULL '
+               'AND revoked_at IS NULL AND expires > ?', (now, email, now))
+    db.execute('INSERT INTO coach_codes (digest, email, school, level, conference, region, category, '
+               'created, expires, issued_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+               (hashlib.sha256(code.encode()).hexdigest(), email, school, level, conference, region, category,
+                now, now + COACH_CODE_LIFETIME, admin))
+    db.execute("UPDATE coach_requests SET status = 'Code issued' WHERE email = ? AND status = 'Pending'", (email,))
+    return code
+
+
+def verify_coach(db, data, user=None):
+    email = user['email'] if user else account_email(data['email'])
+    code = clean(data['code'], 64, True).lower()
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    now = int(time.time())
+    invite = db.execute('SELECT * FROM coach_codes WHERE digest = ? AND email = ? '
+                        'AND expires > ? AND revoked_at IS NULL AND used_at IS NULL', (digest, email, now)).fetchone()
+    if invite is None:
+        raise ValueError('This code is unavailable for this email. Ask the administrator for a new code.')
+
+    affiliation = {'name': invite['school'], **{key: invite[key] for key in ('level', 'conference', 'region')}}
+    if user:
+        program = {**json.loads(user['data']), **affiliation}
+        coach_id = user['id']
+    else:
+        program = save_program({**affiliation, 'category': invite['category'], 'events': {}, 'scores': {}})
+        program.update(conference=invite['conference'], region=invite['region'])
+        coach_id = create_account(db, email, data['password'], 'coach', program)
+    db.execute('UPDATE users SET data = ?, coach_verified_at = ? WHERE id = ?',
+               (json.dumps(program), now, coach_id))
+    db.execute('UPDATE coach_codes SET used_at = ? WHERE id = ?', (now, invite['id']))
+    db.execute("UPDATE coach_requests SET status = 'Code issued' WHERE email = ? AND status = 'Pending'", (email,))
+    return coach_id
+
+
+def administrator_dashboard(db):
+    now = int(time.time())
+    requests = db.execute('SELECT * FROM coach_requests ORDER BY status <> ?, id DESC', ('Pending',))
+    codes = db.execute("""SELECT id, email, school, level, conference, region, category, created, expires,
+                          CASE WHEN used_at IS NOT NULL THEN 'Used' WHEN revoked_at IS NOT NULL THEN 'Revoked'
+                               WHEN expires <= ? THEN 'Expired' ELSE 'Active' END AS status
+                          FROM coach_codes ORDER BY id DESC""", (now,))
+    issues = db.execute("SELECT id, email, subject, description, created, updated, status, reply, "
+                        "reporter IS NOT NULL AS signed_in FROM support_issues "
+                        "ORDER BY status = 'Resolved', updated DESC, id DESC")
+    return {'requests': [dict(row) for row in requests], 'codes': [dict(row) for row in codes],
+            'issues': [dict(row) for row in issues]}
+
+
+def headshot_url(public_id):
+    return '/api/headshot/' + public_id if public_id else None
+
+
+def project(profile, allowed, photo_id):
+    details = {key: profile.get(key) for key in ('marks', 'gpa', 'sat', 'act', 'contact', 'height_inches') if key in allowed}
     if 'contact' in allowed:
         details['phone'] = profile.get('phone')
     if 'background' in allowed:
         details.update({key: profile.get(key) for key in BACKGROUND_FIELDS})
     return {'name': profile['name'], 'category': profile['category'],
+            'headshot_url': headshot_url(photo_id),
             'disciplines': disciplines(profile['marks']) if 'marks' in allowed else [],
             'details': details,
             'scores': {'academic': academic_index(profile)} if 'academic' in allowed else {}}
@@ -193,19 +348,32 @@ def can_share_fit(program, allowed):
 
 def dashboard(db, user):
     data = json.loads(user['data'])
-    result = {'role': user['role'], 'data': data, 'submissions': []}
-    athlete = user['role'] == 'athlete'
+    role = user['role']
+    result = {'role': role, 'data': data}
+    if role == 'administrator':
+        return {**result, **administrator_dashboard(db)}
+    result['issues'] = [dict(row) for row in db.execute(
+        'SELECT id, subject, description, created, updated, status, reply FROM support_issues '
+        'WHERE reporter = ? ORDER BY id DESC', (user['id'],))]
+    if role == 'coach' and user['coach_verified_at'] is None:
+        return {**result, 'data': {'name': data['name'], 'email': user['email']}, 'needs_verification': True}
+
+    result['submissions'] = []
+    athlete = role == 'athlete'
     if not athlete:
         data['standards'] = standards_by_category(data)
     if athlete:
         data.update(sharing_preferences(data))
         data.pop('visible', None)
-        programs = db.execute("SELECT id, data FROM users WHERE role = 'coach' ORDER BY id").fetchall()
+        photo = db.execute('SELECT public_id FROM athlete_headshots WHERE athlete = ?', (user['id'],)).fetchone()
+        result['headshot_url'] = headshot_url(photo['public_id']) if photo else None
+        programs = db.execute("SELECT id, data FROM users WHERE role = 'coach' "
+                              'AND coach_verified_at IS NOT NULL ORDER BY id')
         result['programs'] = [
             {'id': row['id'], **program_page(json.loads(row['data']))} for row in programs
         ]
         result['academic'] = academic_index(data)
-        rows = db.execute('SELECT s.*, u.data other FROM submissions s JOIN users u ON u.id = s.coach '
+        rows = db.execute('SELECT s.*, u.data other, u.coach_verified_at FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
     else:
         result['athletes'] = []
@@ -213,19 +381,21 @@ def dashboard(db, user):
         for member in db.execute('SELECT athlete, season FROM roster WHERE coach = ? ORDER BY season',
                                  (user['id'],)):
             result['roster'].setdefault(member['athlete'], []).append(member['season'])
-        for row in db.execute("SELECT id, data FROM users WHERE role = 'athlete'"):
+        for row in db.execute("SELECT u.id, u.data, photo.public_id FROM users u "
+                              "LEFT JOIN athlete_headshots photo ON photo.athlete = u.id WHERE u.role = 'athlete'"):
             profile = json.loads(row['data'])
             program = program_for_category(data, profile['category'])
             if profile['discover'] and program is not None:
                 allowed = sharing_preferences(profile)['search_visible']
-                item = {'id': row['id'], **project(profile, allowed)}
+                item = {'id': row['id'], **project(profile, allowed, row['public_id'])}
                 if can_share_fit(program, allowed):
                     fit, _ = program_fit(profile, program)
                     if fit is not None:
                         item['scores']['overall'] = fit
                 result['athletes'].append(item)
         result['athletes'].sort(key=lambda item: item['scores'].get('overall', -1), reverse=True)
-        rows = db.execute('SELECT s.*, u.data other FROM submissions s JOIN users u ON u.id = s.athlete '
+        rows = db.execute('SELECT s.*, u.data other, photo.public_id FROM submissions s JOIN users u ON u.id = s.athlete '
+                          'LEFT JOIN athlete_headshots photo ON photo.athlete = u.id '
                           'WHERE s.coach = ? ORDER BY s.created DESC', (user['id'],))
     for row in rows:
         other = json.loads(row['other'])
@@ -236,10 +406,11 @@ def dashboard(db, user):
                 'season': row['accepted_season'] or profile.get('expected_season')}
         if athlete:
             item['name'] = program['name']
+            item['coach_verified'] = row['coach_verified_at'] is not None
         else:
             matching_program = program_for_category(program, profile['category'])
             allowed = sharing_preferences(profile)['application_visible']
-            item.update(project(profile, allowed))
+            item.update(project(profile, allowed, row['public_id']))
             item['needs_review'] = bool(row['needs_review'])
             if matching_program is not None and can_share_fit(matching_program, allowed):
                 score, status = program_fit(profile, matching_program)
@@ -287,10 +458,23 @@ class Handler(BaseHTTPRequestHandler):
                 user, _ = self.identity(db)
                 self.reply(200, {'events': EVENTS, 'disciplines': DISCIPLINES,
                                  'levels': LEVELS, 'categories': CATEGORIES,
+                                 'support_statuses': SUPPORT_STATUSES,
+                                 'headshot_size': headshots.SIZE,
+                                 'athlete_signup': True,
                                  'demo': DEMO,
                                  'account': dashboard(db, user) if user else None})
+        elif match := re.fullmatch(r'/api/headshot/([A-Za-z0-9_-]{32})', self.path):
+            self.serve_headshot(match[1])
         else:
             self.reply(404, {'error': 'Page unavailable.'})
+
+    def serve_headshot(self, public_id):
+        with closing(connect()) as db:
+            row = db.execute('SELECT image FROM athlete_headshots WHERE public_id = ?', (public_id,)).fetchone()
+        if row:
+            self.reply(200, row['image'], 'image/png')
+        else:
+            self.reply(404, {'error': 'Headshot unavailable.'})
 
     def do_POST(self):
         if (self.headers.get_content_type() != 'application/json'
@@ -299,15 +483,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get('Content-Length', 0))
-            if not 0 < length <= 32768:
+            maximum = 32768 + (headshots.ENCODED_BYTES if self.path == '/api/save' else 0)
+            if not 0 < length <= maximum:
                 raise ValueError('Invalid request size.')
             data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError('Check the information you entered.')
+            if self.path in ('/api/request-password-reset', '/api/request-athlete-verification'):
+                self.request_account_email(data, signup=self.path == '/api/request-athlete-verification')
+                return
             with closing(connect()) as db, db:
-                if self.path in ('/api/save', '/api/save-program-page', '/api/review', '/api/accept-offer', '/api/roster-add'):
+                if self.path in ('/api/save', '/api/save-program-page', '/api/review', '/api/accept-offer', '/api/roster-add',
+                                 '/api/request-coach-code', '/api/register-coach', '/api/verify-coach',
+                                 '/api/issue-coach-code', '/api/revoke-coach-code', '/api/decline-coach-request',
+                                 '/api/reset-password', '/api/register'):
                     db.execute('BEGIN IMMEDIATE')
                 user, token = self.identity(db)
-                cookie = self.mutate(db, user, token, data)
-            self.reply(200, {'ok': True}, cookie=cookie)
+                result, cookie = self.mutate(db, user, token, data)
+            if 'error' in result:
+                self.reply(400, result)
+            else:
+                self.reply(200, {'ok': True, **result}, cookie=cookie)
         except PermissionError as error:
             self.reply(403, {'error': str(error)})
         except ValueError as error:
@@ -315,14 +511,74 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, AttributeError, TypeError, OverflowError):
             self.reply(400, {'error': 'Check the information you entered.'})
 
+    def request_account_email(self, data, signup):
+        email = account_email(data['email'])
+        if signup and DEMO and not email.endswith('.test'):
+            raise ValueError('Use a fictional .test email in demo mode.')
+        purpose = 'athlete sign-up' if signup else 'password reset'
+        with closing(connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            user, _ = self.identity(db)
+            if user:
+                raise PermissionError(f'Sign out before requesting an email for {purpose}.')
+            if not DEMO and RESET_SMTP is None:
+                self.reply(503, {'error': 'Email delivery is unavailable. Use Get help to contact support.'})
+                return
+            value = None
+            if signup:
+                value = athlete_signup.issue(db, email, self.client_address[0], demo=DEMO)
+            elif not DEMO or email.endswith('.test'):
+                value = password_reset.issue(db, email, self.client_address[0])
+        response = {'ok': True}
+        if value is not None:
+            if signup:
+                fragment = '#verify-athlete/' + value
+                value = PUBLIC_URL + '/' + fragment
+                if DEMO:
+                    response['demo_verification_link'] = fragment
+            if DEMO:
+                print(f'TrackSpot demo {purpose} for {email!r}: {value}', flush=True)
+            else:
+                send = RESET_SMTP.send_verification if signup else RESET_SMTP.send
+                Thread(target=send, args=(email, value), daemon=True).start()
+        self.reply(200, response)
+
     def mutate(self, db, user, token, data):
         action = self.path.removeprefix('/api/')
-        if action == 'register':
+        if action == 'reset-password':
+            if user:
+                raise PermissionError('Sign out before resetting your password.')
+            email = account_email(data['email'])
+            code = clean(data['code'], 6, True)
+            if not re.fullmatch(r'[0-9]{6}', code):
+                raise ValueError('Enter the six-digit code.')
+            password = data['password']
+            validate_password(password)
+            uid = password_reset.consume(db, email, code)
+            if uid is None:
+                # Commit failed code attempts before returning the error.
+                return {'error': 'This code is invalid or expired. Request a new code if needed.'}, None
+            db.execute('UPDATE users SET hash = ? WHERE id = ?', (new_password_hash(password), uid))
+            db.execute('DELETE FROM sessions WHERE user_id = ?', (uid,))
+            return {}, 'session=; Max-Age=0'
+        if action in ('check-athlete-link', 'register'):
+            if user:
+                raise PermissionError('Sign out to finish creating an athlete account.')
+            email = athlete_signup.verified_address(db, data.get('verification_token'))
+            if action == 'check-athlete-link':
+                return {'email': email}, None
             profile = save_profile({'name': data['name'], 'level': 'NCAA DIII',
                                     'category': data['category'], 'marks': {}})
-            create_account(db, data['email'], data['password'], 'athlete', profile)
-            action = 'login'
-            data = {**data, 'role': 'athlete'}
+            athlete = create_account(db, email, data['password'], 'athlete', profile)
+            db.execute('UPDATE users SET email_verified_at = ? WHERE id = ?', (int(time.time()), athlete))
+            db.execute('DELETE FROM athlete_signup_links WHERE email = ?', (email,))
+            return {}, start_session(db, token, athlete)
+        if action == 'request-coach-code':
+            request_coach_code(db, data)
+            return {}, None
+        if action == 'register-coach':
+            coach = verify_coach(db, data)
+            return {}, start_session(db, token, coach)
         if action == 'login':
             email = clean(data['email'], 254).lower()
             password = data['password']
@@ -332,23 +588,36 @@ class Handler(BaseHTTPRequestHandler):
             if account and account['role'] == data['role']:
                 salt, expected = account['hash'].split(':')
                 if secrets.compare_digest(password_hash(password, salt), expected):
-                    new_token = secrets.token_urlsafe(32)
-                    db.execute('DELETE FROM sessions WHERE token = ? OR expires < ?', (token, time.time()))
-                    db.execute('INSERT INTO sessions VALUES (?, ?, ?)',
-                               (new_token, account['id'], int(time.time()) + 86400))
-                    return 'session=' + new_token + '; Max-Age=86400'
+                    db.execute('BEGIN IMMEDIATE')
+                    current = db.execute('SELECT hash FROM users WHERE id = ?', (account['id'],)).fetchone()
+                    if current and current['hash'] == account['hash']:
+                        return {}, start_session(db, token, account['id'])
             raise PermissionError('Check your email, password, and sign-in role.')
+        if action == 'report-issue':
+            email = user['email'] if user else account_email(data['email'])
+            subject = clean(data['subject'], 120, True)
+            description = clean(data['description'], 3000, True)
+            now = int(time.time())
+            db.execute('INSERT INTO support_issues (reporter, email, subject, description, created, updated) '
+                       'VALUES (?, ?, ?, ?, ?, ?)', (user['id'] if user else None, email, subject, description, now, now))
+            return {}, None
         if user is None:
             raise PermissionError('Sign in to continue.')
         uid, role = user['id'], user['role']
         if action == 'logout':
             db.execute('DELETE FROM sessions WHERE token = ?', (token,))
-            return 'session=; Max-Age=0'
+            return {}, 'session=; Max-Age=0'
+        if role == 'administrator':
+            return self.administer(db, uid, action, data), None
+        if role == 'coach' and user['coach_verified_at'] is None:
+            if action == 'verify-coach':
+                verify_coach(db, data, user)
+                return {}, None
+            raise PermissionError('Verify your coach account to access recruiting features.')
         if action in ('save', 'save-program-page') and role == 'coach':
             saved = json.loads(user['data'])
             if action == 'save-program-page':
-                saved.update(name=clean(data['name'], 100, True), level=option(data['level'], LEVELS),
-                             page=save_program_page(data))
+                saved['page'] = save_program_page(data)
             else:
                 updated = save_program({**data, 'name': saved['name'], 'level': saved['level']})
                 standards = standards_by_category(saved)
@@ -357,8 +626,20 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(saved), uid))
         elif action == 'save' and role == 'athlete':
             saved = save_profile(data)
-            if saved != save_profile(json.loads(user['data'])):
+            changed = saved != save_profile(json.loads(user['data']))
+            if changed:
                 db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(saved), uid))
+            if 'headshot' in data:
+                if data['headshot'] is None:
+                    removed = db.execute('DELETE FROM athlete_headshots WHERE athlete = ?', (uid,))
+                    changed = changed or bool(removed.rowcount)
+                else:
+                    updated = db.execute('INSERT INTO athlete_headshots (athlete, image, public_id) VALUES (?, ?, ?) '
+                                         'ON CONFLICT (athlete) DO UPDATE SET image = excluded.image, public_id = excluded.public_id '
+                                         'WHERE image <> excluded.image',
+                                         (uid, headshots.encode(data['headshot']), secrets.token_urlsafe(24)))
+                    changed = changed or bool(updated.rowcount)
+            if changed:
                 db.execute('UPDATE submissions SET needs_review = 1 WHERE athlete = ?', (uid,))
         elif action in ('submit', 'withdraw') and role == 'athlete':
             coach = data['id']
@@ -366,7 +647,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM submissions WHERE athlete = ? AND coach = ?', (uid, coach))
             else:
                 cursor = db.execute("INSERT OR IGNORE INTO submissions(athlete, coach) "
-                                    "SELECT ?, id FROM users WHERE id = ? AND role = 'coach'", (uid, coach))
+                                    "SELECT ?, id FROM users WHERE id = ? AND role = 'coach' "
+                                    'AND coach_verified_at IS NOT NULL', (uid, coach))
                 if cursor.rowcount == 0:
                     raise ValueError('Program unavailable or already submitted.')
         elif action == 'accept-offer' and role == 'athlete':
@@ -374,7 +656,9 @@ class Handler(BaseHTTPRequestHandler):
             if season is None:
                 raise ValueError('Set your expected team season on your profile first.')
             cursor = db.execute("UPDATE submissions SET accepted_season = ?, needs_review = 1 WHERE athlete = ? AND coach = ? "
-                                "AND review = 'Offered' AND accepted_season IS NULL", (season, uid, data['id']))
+                                "AND review = 'Offered' AND accepted_season IS NULL AND EXISTS "
+                                '(SELECT 1 FROM users WHERE id = submissions.coach AND coach_verified_at IS NOT NULL)',
+                                (season, uid, data['id']))
             if not cursor.rowcount:
                 raise ValueError('This offer is unavailable or already accepted.')
         elif action == 'roster-add' and role == 'coach':
@@ -400,7 +684,28 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('This submission is unavailable.')
         else:
             raise PermissionError('This action is unavailable for your account.')
-        return None
+        return {}, None
+
+    def administer(self, db, uid, action, data):
+        if action == 'issue-coach-code':
+            return {'code': issue_coach_code(db, uid, data)}
+        now = int(time.time())
+        if action == 'revoke-coach-code':
+            cursor = db.execute('UPDATE coach_codes SET revoked_at = ? WHERE id = ? '
+                                'AND used_at IS NULL AND revoked_at IS NULL AND expires > ?', (now, data['id'], now))
+        elif action == 'decline-coach-request':
+            cursor = db.execute("UPDATE coach_requests SET status = 'Declined' WHERE id = ? AND status = 'Pending'",
+                                (data['id'],))
+        elif action == 'update-issue':
+            status = option(data['status'], SUPPORT_STATUSES)
+            reply = clean(data.get('reply', ''), 3000)
+            cursor = db.execute('UPDATE support_issues SET status = ?, reply = ?, updated = ? WHERE id = ?',
+                                (status, reply, now, data['id']))
+        else:
+            raise PermissionError('This action is unavailable for your account.')
+        if not cursor.rowcount:
+            raise ValueError('This item is unavailable or has already been handled.')
+        return {}
 
 
 def seed_demo_recruits(db, coach):
@@ -472,10 +777,19 @@ def seed():
             ('harbor@example.test', 'coach', save_program({
                 'name': 'Harbor State', 'category': 'Women', 'level': 'NCAA DI',
                 'events': {'800m': 118}, 'scores': {'overall': 75}, 'margin': 10})),
+            ('admin@example.test', 'administrator', {'name': 'Demo Administrator'}),
         ]
         for email, role, data in entries:
             if not db.execute('SELECT 1 FROM users WHERE email = ?', (email,)).fetchone():
                 create_account(db, email, 'track-demo-2026', role, data)
+        for email, conference, region in (('coach@example.test', 'Ridgeline Conference', 'Northeast'),
+                                          ('harbor@example.test', 'Harbor Conference', 'Mid-Atlantic')):
+            row = db.execute("SELECT id, data FROM users WHERE email = ? AND role = 'coach' "
+                             'AND coach_verified_at IS NULL', (email,)).fetchone()
+            if row:
+                program = {**json.loads(row['data']), 'conference': conference, 'region': region}
+                db.execute('UPDATE users SET data = ?, coach_verified_at = ? WHERE id = ?',
+                           (json.dumps(program), int(time.time()), row['id']))
         coach = db.execute("SELECT id FROM users WHERE email = ? AND role = 'coach'",
                            ('coach@example.test',)).fetchone()
         if coach:
@@ -483,24 +797,47 @@ def seed():
 
 
 def main():
-    global DB, DEMO
+    global DB, DEMO, RESET_SMTP, PUBLIC_URL
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--db', type=Path)
     parser.add_argument('--demo', action='store_true')
-    parser.add_argument('--add-coach', metavar='EMAIL')
+    parser.add_argument('--add-admin', metavar='EMAIL', help='Create an administrator account and exit.')
     args = parser.parse_args()
     DEMO = args.demo
     DB = args.db or (ROOT / 'demo.sqlite3' if DEMO else DB)
     initialize()
-    if args.add_coach:
-        data = save_program({'name': input('Program name: '), 'category': input('Category (Women/Men): '),
-                             'level': input(f'Division ({", ".join(LEVELS)}): '), 'events': {}, 'scores': {}})
-        with closing(connect()) as db, db:
-            create_account(db, args.add_coach, getpass('Coach password: '), 'coach', data)
+    if args.add_admin:
+        try:
+            data = {'name': clean(input('Administrator name: '), 80, True)}
+            password = getpass('Administrator password: ')
+            if password != getpass('Confirm password: '):
+                raise ValueError('The passwords do not match.')
+            with closing(connect()) as db, db:
+                create_account(db, args.add_admin, password, 'administrator', data)
+        except ValueError as error:
+            parser.error(str(error))
+        print('Administrator account created.')
         return
     if DEMO:
         seed()
+    else:
+        try:
+            RESET_SMTP = password_reset.SMTPSettings.from_environment()
+        except ValueError as error:
+            parser.error(str(error))
+    PUBLIC_URL = f'http://127.0.0.1:{args.port}'
+    if not DEMO and os.environ.get('TRACKSPOT_PUBLIC_URL'):
+        PUBLIC_URL = os.environ['TRACKSPOT_PUBLIC_URL'].strip().rstrip('/')
+        try:
+            url = urlsplit(PUBLIC_URL)
+            valid = (url.hostname and url.username is None and url.path == '' and not url.query and not url.fragment
+                     and not any(char.isspace() or ord(char) < 32 or char == '\\' for char in PUBLIC_URL)
+                     and (url.scheme == 'https' or (url.scheme == 'http' and url.hostname in ('localhost', '127.0.0.1'))))
+        except ValueError:
+            valid = False
+        if not valid:
+            parser.error('Set TRACKSPOT_PUBLIC_URL to the site origin, such as https://trackspot.example.org.')
     with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
         print(f'Recruit Tracker at http://127.0.0.1:{args.port}', flush=True)
         server.serve_forever()

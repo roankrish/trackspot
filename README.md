@@ -1,10 +1,14 @@
 # TrackSpot
 
-A local track and field recruiting prototype with separate athlete and coach dashboards. It uses Python's standard library, SQLite, and plain HTML, CSS, and JavaScript.
+A local track and field recruiting prototype with athlete, coach, and administrator dashboards. It uses Python's standard library, SQLite, and plain HTML, CSS, and JavaScript.
 
 ## Run the demo
 
 From this folder, run `python3 app.py --demo` (Python 3.10 or newer), then open [localhost:8000](http://127.0.0.1:8000). Use **Use demo credentials** on either sign-in tab, then sign in. The sample athlete can submit to Ridgeline College and Harbor State to see different screening outcomes. The demo coach manages Ridgeline College.
+
+To try code issuance and the support queue, open **Get help** in the top bar, then choose **Administrator sign in** below the support form. Use the demo credentials there. Issue a code for a new fictional school email, sign out, and use **Coach sign-up** to redeem it.
+
+To try athlete registration, choose **Athlete sign-up** and enter a new fictional `.test` email address. Click **Open demo verification link** on the signup page or use the link printed in the Terminal window running TrackSpot. After creating your account, add PRs, an optional headshot, and your height on **Profile**. To try **Forgot password?**, sign out and request a code for the same address. Read the six-digit code in Terminal.
 
 Ridgeline comes with 96 fictional applicants and 56 team members across three seasons. Open **Submissions** or **My Team** to try the season, discipline, and sort controls. Demo restarts preserve review updates and roster edits.
 
@@ -14,9 +18,33 @@ Demo data lives in `demo.sqlite3`. A normal run uses `tracker.sqlite3`. Both fil
 
 ## Try your own local setup
 
-Run `python3 app.py --add-coach coach@example.org` to create a coach account and program. Then run `python3 app.py`. Athletes create their own accounts from the sign-in screen. A coach is scoped to one program. Athletes can withdraw submissions and turn off discovery. Coaches can search opted-in athletes in their competition category. Coaches can open athlete profiles from search results or submissions. Discipline tags come from shared event marks and are searchable. Search results are ranked by program recruit score when the athlete has opted to share that score and the metrics needed to calculate it. Athletes choose separate sets of details for coach search and submitted applications. Program recruit scores require sharing the underlying metrics used by the program. Only the receiving program can see application details. Athletes see their submission and review status. Coaches see raw profile details that the athlete chooses to share. Changes to profiles, visibility, and standards apply to existing submissions. Coach review status is separate from automatic screening.
+Run `python3 app.py --add-admin your-email@example.org` and enter your name and password. Then run `python3 app.py` and open **Get help → Administrator sign in**. If you start the server with `--db`, use the same `--db` path when creating the administrator.
 
-The app binds to loopback. A shared deployment would require HTTPS, institution verification, rate limiting, account recovery, and a review of consent and data retention for student profiles. The prototype accepts academic metrics directly and does not collect transcripts.
+1. Coaches can email you directly or use **Coach sign-up → Request a verification code**. In-app requests appear under **Coach verification** in the administrator dashboard.
+2. Confirm the coach's role with the school. Enter their email, school, division, conference, region, and starting competition category. Copy the generated code and email it yourself. A code lasts seven days, works once for its assigned email, and appears in full only when issued. You can revoke an unused code or issue a replacement.
+3. The coach enters the matching email and code in **Coach sign-up** and creates a password. TrackSpot uses the administrator's affiliation details for the program. Coaches with an existing account sign in first and redeem their code for the same school. Their saved standards, applications, and roster become accessible after verification.
+
+**Get help** in the top bar and **Support** in the signed-in account menu accept technical issue reports. In **Technical issues**, administrators can update a report's status and add a reply. Signed-in reporters can read replies in TrackSpot. Reply to guest reporters separately by email.
+
+New athletes verify their email before creating an account. The link is valid for 24 hours and is used up once the account is created. Athletes can add personal records, an optional headshot, and an optional height in feet and inches from their profile. A saved headshot appears wherever the athlete's profile is displayed. Anyone with the image link can view it. Replacing or removing the headshot retires its old link. Athletes choose whether to share height in coach search and on submitted applications. Existing athlete accounts can still sign in and edit their profiles.
+
+A coach is scoped to one program. Athletes can withdraw submissions and turn off discovery. Coaches can search opted-in athletes in their competition category. Coaches can open athlete profiles from search results or submissions. Discipline tags come from shared event marks and are searchable. Search results are ranked by program recruit score when the athlete has opted to share that score and the metrics needed to calculate it. Athletes choose separate sets of details for coach search and submitted applications. Program recruit scores require sharing the underlying metrics used by the program. Only the receiving program can see application details. Athletes see their submission and review status. Coaches see raw profile details that the athlete chooses to share. Changes to profiles, visibility, and standards apply to existing submissions. Coach review status is separate from automatic screening.
+
+The app binds to loopback. A shared deployment would require HTTPS, broader rate limiting, and a review of consent and data retention for student profiles. The prototype accepts academic metrics directly and does not collect transcripts.
+
+### Enable signup verification and password reset emails
+
+Set these environment variables in the shell that starts `python3 app.py`.
+
+| Variable | Value |
+| --- | --- |
+| `TRACKSPOT_SMTP_HOST` | Your email provider's SMTP server |
+| `TRACKSPOT_SMTP_FROM` | A sender email authorized by your provider |
+| `TRACKSPOT_SMTP_PORT` | Defaults to `587` with STARTTLS. Use `465` for TLS from connection start. |
+| `TRACKSPOT_SMTP_USERNAME` and `TRACKSPOT_SMTP_PASSWORD` | SMTP credentials if your provider requires authentication |
+| `TRACKSPOT_PUBLIC_URL` | Site origin used in athlete signup links. Defaults to `http://127.0.0.1` with the server port. For a shared site, set its HTTPS origin. |
+
+Set the SMTP password in your shell or deployment environment and keep it out of Git. TrackSpot sends the code to the email on the account. The code works once and expires after 10 minutes or a server restart. After a successful reset, all existing sessions for the account end.
 
 ## Program recruiting scores
 

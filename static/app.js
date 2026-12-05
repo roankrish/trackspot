@@ -8,9 +8,10 @@ const themeToggle = document.querySelector('#theme-toggle');
 const currentYear = new Date().getFullYear();
 const labels = {academic:'Academic index', overall:'Program recruit score',
   athletic:'Athletic fit', marks:'Event marks', gpa:'GPA', sat:'SAT', act:'ACT', contact:'Contact information',
-  background:'Athlete background'};
+  background:'Athlete background', height_inches:'Height'};
 const statusOptions = ['Submitted', 'Interested', 'Closed', 'Offered'];
-let state, mode = 'athlete', standardsCategory;
+let state, mode = 'athlete', standardsCategory, issuedCode;
+let passwordRecovery = {email:'',enterCode:false,signIn:'#signin'};
 
 function el(tag, attrs = {}, ...children) {
   const element = document.createElement(tag);
@@ -44,17 +45,23 @@ async function load() {
   if (!response.ok) throw new Error('Could not load the tracker.');
   state = await response.json();
   if (state.account?.role !== 'coach') standardsCategory = undefined;
+  if (state.account?.role !== 'administrator') issuedCode = undefined;
   render();
 }
-async function send(action, data, success) {
+async function post(action, data) {
+  const response = await fetch('/api/' + action, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error);
+  return payload;
+}
+async function send(action, data, success, onSuccess) {
   say('');
   try {
-    const response = await fetch('/api/' + action, {
-      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
-    });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error);
+    const payload = await post(action,data);
     if (action === 'logout') history.replaceState(null, '', location.pathname + location.search);
+    onSuccess?.(payload);
     await load();
     say(success);
   } catch (error) {
@@ -91,32 +98,248 @@ function landing() {
 }
 
 function auth() {
-  const register = location.hash === '#signup';
-  const title = register ? 'Create athlete account' : 'Sign in';
-  const email = input('email','',{type:'email',required:true,autocomplete:'username'});
-  const password = input('password','',{type:'password',required:true,maxlength:128,
-    minlength:12,autocomplete:register ? 'new-password' : 'current-password'});
-  const login = data => send(register ? 'register' : 'login',
-    {...data,role:register ? 'athlete' : mode}, 'Signed in.');
+  const hash = location.hash;
+  const coachSignup = hash === '#coach-signup';
+  const adminSignIn = hash === '#admin-signin';
+  const title = coachSignup ? 'Create coach account' : adminSignIn ? 'Administrator sign in' : 'Sign in';
+  const email = emailInput('username');
+  const password = passwordInput('password',coachSignup ? 'new-password' : 'current-password');
+  const forgot = coachSignup ? null : link('Forgot password?','#forgot-password',{class:'forgot-password',onclick:() => {
+    passwordRecovery = {email:email.value,enterCode:false,signIn:hash};
+  }});
+  const login = data => send(coachSignup ? 'register-coach' : 'login',
+    {...data,role:adminSignIn ? 'administrator' : mode}, coachSignup ? 'Coach account verified.' : 'Signed in.');
   const roles = [['coach','For coaches'],['athlete','For athletes']].map(([key,label]) =>
     button(label, () => {
       mode = key;
       roles.forEach(control =>
         control.setAttribute('aria-pressed', String(control.dataset.role === mode)));
     }, {'data-role':key, 'aria-pressed':String(mode === key)}));
-  return div('auth', heading(title), !register ? el('div',{
+  return div('auth', heading(title), !coachSignup && !adminSignIn ? el('div',{
     class:'role-switch', role:'group', 'aria-label':'Sign-in role'
   }, roles) : null,
-    div('card', form(login,
-      register ? field('Display name', input('name','',{required:true,maxlength:80})) : null,
-      register ? field('Competition category',select('category',state.categories)) : null,
-      field('Email',email), field('Password',password), submit(register ? title : 'Sign in')),
-    el('p',{class:'auth-footer'},register ? link('Already registered? Sign in','#signin')
-      : link('New athlete? Sign up','#signup')),
-    state.demo && !register ? button('Use demo credentials', () => {
-      email.value = mode === 'coach' ? 'coach@example.test' : 'runner@example.test';
+    div('card', coachSignup ? el('p',{class:'muted'},'Use the email address that received your verification code.') : null,
+    form(login,
+      field('Email',email), coachSignup ? codeField() : null,
+      div('password-field',field('Password',password),forgot), submit(title === 'Administrator sign in' ? 'Sign in' : title))),
+    div('auth-footer',
+      coachSignup || adminSignIn ? link('Back to sign in','#signin',coachSignup ? {onclick:() => { mode = 'coach'; }} : {}) : [
+        link('Athlete sign-up','#signup'), link('Coach sign-up','#coach-signup')],
+      coachSignup ? link('Request a verification code','#coach-request') : null),
+    state.demo && !coachSignup ? button('Use demo credentials', () => {
+      email.value = adminSignIn ? 'admin@example.test' : mode === 'coach' ? 'coach@example.test' : 'runner@example.test';
       password.value = 'track-demo-2026';
-    },{class:'demo-button'}) : null));
+    },{class:'demo-button'}) : null);
+}
+
+const emailInput = (autocomplete = 'email') => input('email','',{type:'email',required:true,maxlength:254,autocomplete});
+const passwordInput = (name, autocomplete = 'new-password') => input(name,'',{
+  type:'password',required:true,minlength:12,maxlength:128,autocomplete});
+const codeField = () => field('Verification code',input('code','',{
+  required:true,maxlength:64,autocomplete:'one-time-code',spellcheck:'false'}));
+
+function athleteSignupPage() {
+  if (!state.athlete_signup) {
+    return div('auth',heading('Create athlete account'),div('card',
+      el('p',{role:'alert'},'This TrackSpot server is still running an older version. Restart it in Terminal, then reload this page.')),
+      div('auth-footer',link('Back to sign in','#signin')));
+  }
+  const email = emailInput('username');
+  const demoLink = div('auth-footer');
+  const request = async data => {
+    say('');
+    demoLink.replaceChildren();
+    const result = await post('request-athlete-verification',data);
+    if (result.demo_verification_link) {
+      demoLink.append(link('Open demo verification link',result.demo_verification_link,{class:'primary'}));
+      say('Your demo link is ready. It was also printed in Terminal.');
+    } else {
+      say('If this email is available for signup, you’ll receive a verification link.');
+    }
+  };
+  return div('auth',heading('Create athlete account'),div('card',
+    el('p',{class:'muted'},'We’ll send a link to verify your email and finish creating your account.'),
+    state.demo ? el('p',{class:'muted'},'Use a fictional .test email for a new demo account.') : null,
+    form(request,field('Email',email),submit('Send verification link')),
+    state.demo ? demoLink : null),
+    div('auth-footer',link('Back to sign in','#signin')));
+}
+
+function athleteVerificationPage(token, signedIn) {
+  const card = div('card');
+  if (signedIn) {
+    card.append(el('p',{},'Sign out to finish creating your athlete account.'),
+      button('Sign out and continue',() => send('logout',{},'Signed out.',() => {
+        history.replaceState(null,'','#verify-athlete/' + token);
+      }),{class:'primary'}));
+  } else {
+    card.append(el('p',{class:'muted',role:'status'},'Checking your verification link…'));
+    post('check-athlete-link',{verification_token:token}).then(({email}) => {
+      card.replaceChildren(el('p',{},'Choose a display name and password to finish setting up your account.'),
+        form(data => send('register',{...data,verification_token:token},'Email verified. You can now set up your athlete profile.',() => {
+          mode = 'athlete';
+          history.replaceState(null,'','#profile');
+        }),
+        field('Account email',input('email',email,{type:'email',readonly:true,autocomplete:'username'})),
+        field('Display name',input('name','',{required:true,maxlength:80,autocomplete:'nickname'})),
+        field('Competition category',select('category',state.categories)),
+        field('Password',passwordInput('password')),submit('Create athlete account')));
+    }).catch(error => card.replaceChildren(el('p',{role:'alert'},error.message),
+      link('Request a new verification link','#signup')));
+  }
+  return div('auth',heading('Finish athlete signup'),card);
+}
+
+function passwordResetPage() {
+  const {email: savedEmail, enterCode, signIn} = passwordRecovery;
+  const email = emailInput('username');
+  email.value = savedEmail;
+  const toggleStep = button(enterCode ? 'Request a new code' : 'I already have a code', () => {
+    passwordRecovery = {email:email.value,enterCode:!enterCode,signIn};
+    say('');
+    render();
+    app.querySelector('input[name="email"]').focus();
+  },{class:'text-button'});
+  const requestCode = data => send('request-password-reset',data,
+    'If an account uses that email, a six-digit code is on its way.',() => {
+      passwordRecovery = {email:data.email,enterCode:true,signIn};
+    });
+  const reset = ({email,code,password,confirmation}) => {
+    if (password !== confirmation) throw new Error('The passwords do not match.');
+    return send('reset-password',{email,code,password},'Password updated. Sign in with your new password.',() => {
+      passwordRecovery = {email:'',enterCode:false,signIn:'#signin'};
+      if (location.hash === '#forgot-password') history.replaceState(null,'',signIn);
+    });
+  };
+  return div('auth',heading('Reset your password'),div('card',
+    el('p',{class:'muted'},enterCode ? 'Enter the six-digit code and choose a new password. The code expires after 10 minutes.'
+      : 'Enter the email on your account to request a six-digit code.'),
+    state.demo ? el('p',{class:'muted'},'In demo mode, codes for .test accounts appear in the Terminal running TrackSpot.') : null,
+    enterCode ? form(reset,field('Account email',email),
+      field('Six-digit code',input('code','',{required:true,maxlength:6,pattern:'[0-9]{6}',inputmode:'numeric',autocomplete:'one-time-code'})),
+      field('New password',passwordInput('password')),
+      field('Confirm new password',passwordInput('confirmation')),submit('Reset password'))
+      : form(requestCode,field('Account email',email),submit('Email a code'))),
+    div('auth-footer',link('Back to sign in',signIn),toggleStep));
+}
+
+function coachRequestPage(account) {
+  const email = account?.data.email;
+  return div('auth', heading('Request a coach verification code'),
+    div('card',el('p',{class:'muted'},'The administrator will review your coaching affiliation and email you a code after approval.'),
+      form(data => send('request-coach-code',{...data,email:email ?? data.email},'Request submitted for review.'),
+        field('Full name',input('name','',{required:true,maxlength:80,autocomplete:'name'})),
+        email ? el('p',{},email) : field('School email',emailInput()),
+        field('School',input('school',account?.data.name,{required:true,maxlength:100,autocomplete:'organization'})),
+        submit('Request code')),
+      div('auth-footer',link('I have a verification code',email ? '#verify' : '#coach-signup'))));
+}
+
+function verifyCoachPage(account) {
+  return div('auth',heading('Verify your coach account'),div('card',
+    el('p',{class:'muted'},'Enter the code issued for ' + account.data.email + ' to access your program.'),
+    form(data => send('verify-coach',data,'Coach account verified.'),codeField(),submit('Verify account')),
+    div('auth-footer',link('Request a verification code','#coach-request'))));
+}
+
+function dateTime(seconds) {
+  const date = new Date(seconds * 1000);
+  return el('time',{datetime:date.toISOString()},new Intl.DateTimeFormat(undefined,{
+    dateStyle:'medium',timeStyle:'short'
+  }).format(date));
+}
+
+function supportPage(account) {
+  return [heading('Technical support'),div('card',el('h2',{},'Report an issue'),
+    el('p',{class:'muted'},'Describe what happened and what you expected. Leave out passwords, verification codes, and private athlete information.'),
+    form(data => send('report-issue',data,'Issue reported.'),
+      account ? null : field('Contact email',emailInput()),
+      field('Subject',input('subject','',{required:true,maxlength:120})),
+      field('What happened?',el('textarea',{name:'description',required:true,maxlength:3000,rows:5})),
+      submit('Send report'))),
+    account ? el('section',{class:'section'},el('h2',{},'Your reports'),
+      account.issues.length ? account.issues.map(issue => issueCard(issue))
+        : el('p',{class:'muted'},'You haven’t reported any issues.'))
+      : div('support-footer',link('Back to sign in','#signin'),
+        link('Administrator sign in','#admin-signin',{class:'muted'}))];
+}
+
+function issueCard(issue, admin = false) {
+  return el('article',{class:'card'},el('h3',{},issue.subject),badge(issue.status),
+    el('p',{class:'muted'},'Reported ',dateTime(issue.created),admin ? ' · ' + issue.email : null),
+    el('p',{class:'program-description'},issue.description),
+    admin ? form(data => send('update-issue',{id:issue.id,...data},'Issue updated.'),
+      field('Status',select('status',state.support_statuses,issue.status)),
+      field(issue.signed_in ? 'Reply visible to the reporter' : 'Reply to send by email',
+        el('textarea',{name:'reply',maxlength:3000,rows:3},issue.reply)),
+      issue.signed_in ? null : el('p',{class:'muted'},'This report came from a guest. Send any reply separately to the contact email.'),
+      submit('Save issue'))
+      : issue.reply ? div('section',el('h4',{},'Administrator reply'),el('p',{class:'program-description'},issue.reply)) : null);
+}
+
+function administratorIssues(account) {
+  return [heading('Technical issues'),account.issues.length ? account.issues.map(issue => issueCard(issue,true))
+    : div('card',el('p',{class:'muted'},'No issues have been reported.'))];
+}
+
+function codeReceipt({code,email}) {
+  const value = input('issued-code',code,{readonly:true,spellcheck:'false'});
+  return div('card issued-code',el('h2',{},'Verification code created'),
+    el('p',{},'Send this code to ',el('strong',{},email),'. It expires in 7 days and can only be used once.'),
+    field('Verification code',value),
+    div('actions section',button('Copy code',async () => {
+      try {
+        await navigator.clipboard.writeText(code);
+        say('Code copied.');
+      } catch {
+        value.focus();
+        value.select();
+        say('Code selected. Use your device’s copy command.');
+      }
+    },{class:'primary'}),button('Dismiss',() => { issuedCode = undefined; render(); })));
+}
+
+function administratorCodes(account) {
+  const email = emailInput();
+  const school = input('school','',{required:true,maxlength:100});
+  const pending = account.requests.filter(item => item.status === 'Pending');
+  const handled = account.requests.filter(item => item.status !== 'Pending');
+  const requestCard = item => el('li',{},el('strong',{},item.name),
+    el('p',{},item.school,' · ',item.email),el('p',{class:'muted'},dateTime(item.created)),
+    item.status === 'Pending' ? div('actions',button('Use request',() => {
+      email.value = item.email;
+      school.value = item.school;
+      school.focus();
+    }),button('Decline',() => send('decline-coach-request',{id:item.id},'Request declined.'))) : badge(item.status));
+  return [heading('Coach verification'),issuedCode ? codeReceipt(issuedCode) : null,
+    div('grid admin-grid',
+      el('section',{class:'card'},el('h2',{},'Issue a verification code'),
+        el('p',{class:'muted'},'Confirm the coach’s role and affiliation with the school before issuing a code. A new code replaces any active code for that email.'),
+        form(data => send('issue-coach-code',data,'Verification code created.',({code}) => {
+          issuedCode = {code,email:data.email.trim().toLowerCase()};
+          render();
+          document.querySelector('.issued-code input')?.focus();
+        }),field('Coach email',email),field('School',school),
+        div('fields',field('Division',input('level','',{required:true,maxlength:100,list:'coach-divisions'})),
+          el('datalist',{id:'coach-divisions'},state.levels.map(value => el('option',{value}))),
+          field('Starting competition category',select('category',state.categories)),
+          field('Conference',input('conference','',{required:true,maxlength:100})),
+          field('Region',input('region','',{required:true,maxlength:100}))),
+        submit('Generate code'))),
+      el('section',{class:'card'},el('h2',{},'Coach requests'),
+        pending.length ? el('ul',{class:'admin-list'},pending.map(requestCard))
+          : el('p',{class:'muted'},'No pending requests.'),
+        handled.length ? el('details',{class:'section'},el('summary',{},'Handled requests'),
+          el('ul',{class:'admin-list'},handled.map(requestCard))) : null)),
+    el('section',{class:'card section'},el('h2',{},'Issued codes'),
+      account.codes.length ? el('ul',{class:'admin-list'},account.codes.map(item => el('li',{},
+        el('div',{class:'section-title'},el('strong',{},item.email),badge(item.status)),
+        el('p',{},[item.school,item.level,item.conference,item.region].join(' · ')),
+        el('p',{class:'muted'},'Issued ',dateTime(item.created),' · Expires ',dateTime(item.expires)),
+        item.status === 'Active' ? button('Revoke code',() =>
+          send('revoke-coach-code',{id:item.id},'Code revoked.',() => {
+            if (issuedCode?.email === item.email) issuedCode = undefined;
+          })) : null))) : el('p',{class:'muted'},'No codes issued yet.'))];
 }
 function formatDecimal(value, places) {
   if (value == null || value === '') return '';
@@ -160,22 +383,98 @@ function sharingFields(name, title, description, selected, control) {
       el('label',{class:'check'},input(name,key,{type:'checkbox',checked:selected.includes(key)}),label))));
 }
 
+function headshotImage(src, alt) {
+  return el('img',{class:'profile-headshot',src,alt,width:104,height:104});
+}
+
+async function renderHeadshot(file, canvas) {
+  if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+    throw new Error('Choose a JPG, PNG, or WebP image up to 10 MB.');
+  }
+  let photo;
+  try {
+    photo = await createImageBitmap(file);
+  } catch {
+    throw new Error('This image could not be opened. Try another photo.');
+  }
+  const size = canvas.width;
+  const crop = Math.min(photo.width,photo.height);
+  const context = canvas.getContext('2d');
+  try {
+    context.clearRect(0,0,size,size);
+    context.drawImage(photo,(photo.width-crop)/2,(photo.height-crop)/2,crop,crop,0,0,size,size);
+  } finally {
+    photo.close();
+  }
+  const pixels = context.getImageData(0,0,size,size).data;
+  let bytes = '';
+  for (let offset = 0; offset < pixels.length; offset += 8192) {
+    bytes += String.fromCharCode(...pixels.subarray(offset,offset+8192));
+  }
+  return btoa(bytes);
+}
+
 function athleteProfile(account) {
   const d = account.data;
+  const height = d.height_inches;
+  const photo = el('input',{type:'file',accept:'image/jpeg,image/png,image/webp'});
+  const preview = div('headshot-preview',account.headshot_url ? [
+    headshotImage(account.headshot_url,'Your saved headshot'),
+    link('Open public headshot',account.headshot_url,{target:'_blank',rel:'noopener noreferrer'})
+  ] : null);
+  let headshot, processing = false;
+  const remove = button('Remove headshot',() => {
+    headshot = null;
+    photo.value = '';
+    preview.replaceChildren();
+    remove.hidden = true;
+  },{hidden:!account.headshot_url});
+  photo.addEventListener('change',async () => {
+    const file = photo.files[0];
+    if (!file) return;
+    say('');
+    processing = true;
+    remove.disabled = photo.disabled = true;
+    try {
+      const canvas = el('canvas',{class:'profile-headshot',width:state.headshot_size,height:state.headshot_size,
+        role:'img','aria-label':'Headshot preview'});
+      headshot = await renderHeadshot(file,canvas);
+      preview.replaceChildren(canvas);
+      remove.hidden = false;
+    } catch (error) {
+      photo.value = '';
+      say(error.message,true);
+    } finally {
+      processing = false;
+      remove.disabled = photo.disabled = false;
+    }
+  });
+  const save = ({height_feet,height_remainder,...data},target) => {
+    if (processing) throw new Error('Wait for the headshot preview to load.');
+    if (!height_feet && height_remainder) throw new Error('Enter the feet for your height.');
+    return send('save',{
+      ...data, headshot, height_inches:height_feet ? Number(height_feet)*12 + Number(height_remainder) : null,
+      marks:eventValues(target), discover:target.discover.checked,
+      search_visible:new FormData(target).getAll('search_visible'),
+      application_visible:new FormData(target).getAll('application_visible')
+    },'Profile saved.');
+  };
   return [div('card', el('strong',{},labels.academic),
     el('span',{class:'score'},account.academic == null ? '—' : account.academic + '/100')),
     div('card section',
     el('h2',{},'Athlete profile'),
     el('p',{class:'muted'},'Choose what coaches can see in search and after you apply.'),
-    form((data,target) => send('save',{
-      ...data, marks:eventValues(target), discover:target.discover.checked,
-      search_visible:new FormData(target).getAll('search_visible'),
-      application_visible:new FormData(target).getAll('application_visible')
-    },'Profile saved.'),
+    form(save,
     div('fields',field('Display name',input('name',d.name,{required:true,maxlength:80})),
       field('Competition category',select('category',state.categories,d.category)),
       field('Target division',select('level',state.levels,d.level))),
-    eventEditor('Personal bests',d.marks),
+    eventEditor('Personal records (PRs)',d.marks),
+    el('fieldset',{},el('legend',{},'Headshot and height (optional)'),
+      div('fields',div('headshot-picker',preview,field('Headshot',photo),
+        el('small',{},'Anyone with the link can view your saved headshot. JPG, PNG, or WebP up to 10 MB.'),remove),
+        div('fields height-fields',
+          field('Height (feet)',input('height_feet',height == null ? '' : Math.floor(height/12),{type:'number',min:2,max:9})),
+          field('Height (inches)',input('height_remainder',height == null ? '' : height%12,{type:'number',min:0,max:11}))))),
     div('fields',field('Unweighted GPA (4.0 scale)',input('gpa',formatGpa(d.gpa),{type:'number',min:0,max:4,step:.01})),
       field('SAT (optional)',input('sat',d.sat,{type:'number',min:400,max:1600})),
       field('ACT (optional)',input('act',d.act,{type:'number',min:1,max:36}))),
@@ -246,7 +545,7 @@ function metrics(item) {
     if (key === 'marks') {
       parts.push(...Object.entries(value).map(([event,mark]) => eventBadge(event,mark)));
     } else if (labels[key] && value != null && value !== '') {
-      parts.push(el('p',{class:'detail'},labels[key] + ' · ' + (key === 'gpa' ? formatGpa(value) : value)));
+      parts.push(el('p',{class:'detail'},labels[key] + ' · ' + profileValue(key,value)));
     }
   }
   return parts;
@@ -273,11 +572,17 @@ function reviewForm(item) {
   return form(data => send('review',{...data,id:item.id},'Review status saved.'),field('Status',status),confirm);
 }
 
+function profileValue(key, value) {
+  if (key === 'gpa') return formatGpa(value);
+  if (key === 'height_inches') return `${Math.floor(value/12)}′ ${value%12}″`;
+  return value;
+}
+
 function profileFacts(details, fields) {
   return Object.entries(fields).flatMap(([key,label]) => {
     const value = details[key];
     return value == null || value === '' ? [] : [div('profile-fact',el('dt',{},label),
-      el('dd',{},key === 'gpa' ? formatGpa(value) : value))];
+      el('dd',{},profileValue(key,value)))];
   });
 }
 
@@ -302,7 +607,7 @@ function coachProfile(account, source, id) {
   const contacts = profileFacts(item.details,{contact:'Email or other contact',phone:'Phone number'});
   const background = profileFacts(item.details,{
     high_school:'High school',club_team:'Club team',hometown:'Hometown',graduation_year:'Graduation year',
-    gpa:labels.gpa,sat:labels.sat,act:labels.act,
+    height_inches:labels.height_inches,gpa:labels.gpa,sat:labels.sat,act:labels.act,
   });
   const marks = Object.entries(item.details.marks ?? {}).map(([event,mark]) => eventBadge(event,mark));
   const moreInfo = el('section',{id:'profile-info',class:'profile-info',hidden:true,'aria-label':'More athlete information'},
@@ -320,6 +625,7 @@ function coachProfile(account, source, id) {
   },{'aria-controls':moreInfo.id,'aria-expanded':'false'});
   return [back,title,div('card recruit-profile',
     div('profile-header',
+      item.headshot_url ? headshotImage(item.headshot_url,item.name + ' headshot') : null,
       div('profile-identity',el('h2',{},item.name),
         div('profile-tags',badge(item.category),item.disciplines.map(disciplineBadge))),
       applicationView ? div('profile-meta',
@@ -336,14 +642,17 @@ function coachProfile(account, source, id) {
       : submitted ? link('View submitted application','#athlete/submissions/' + id) : null)];
 }
 
+function affiliationTags(program) {
+  return [program.level,program.conference,program.region].filter(Boolean).map(value => badge(value));
+}
+
 function programPageEditor(program) {
   const page = program.page ?? {};
   const description = el('textarea',{name:'description',maxlength:3000,rows:6},page.description ?? '');
-  return div('card',el('p',{class:'muted'},'Athletes can see this information when they open your program page.'),
+  return div('card',el('h2',{},program.name),div('block',affiliationTags(program)),
+    el('p',{class:'muted'},'Athletes can see these details on your program page. Contact the administrator for changes to your verified affiliation.'),
     form(data => send('save-program-page',data,'Program page saved.'),
-      div('fields',field('Program name',input('name',program.name,{required:true,maxlength:100})),
-        field('Division',select('level',state.levels,program.level)),
-        field('Location',input('location',page.location,{maxlength:120}))),
+      field('Location',input('location',page.location,{maxlength:120})),
       field('About the program',description),
       field('Official website',input('website',page.website,{type:'url',maxlength:300,placeholder:'https://'})),
       submit('Save program page')));
@@ -363,23 +672,24 @@ function collegeProfile(account, id) {
   const back = link('Back to programs','#programs');
   if (!program) return [back,heading('Program unavailable')];
   return [back,heading(program.name,program.location),
-    div('card',badge(program.level),el('h2',{},'About the program'),
+    div('card',div('block',affiliationTags(program)),el('h2',{},'About the program'),
       el('p',{class:'program-description'},program.description || 'This program hasn’t posted a description yet.'),
       program.website ? link('Official website',program.website,{target:'_blank',rel:'noopener noreferrer'}) : null,
       div('section',submitToProgram(account,program)))];
 }
 
 function directory(account, coach) {
-  const query = input('search','',{type:'search',placeholder:coach ? 'Name, event, or discipline' : 'Program name or division'});
+  const query = input('search','',{type:'search',placeholder:coach ? 'Name, event, or discipline' : 'School, division, conference, or region'});
   const results = div('results');
   function update() {
     const term = query.value.trim().toLowerCase();
     const items = (coach ? account.athletes : account.programs).filter(item =>
-      [item.name,item.level,item.category,item.location,...Object.keys(item.details?.marks || {}),...(item.disciplines || [])]
+      [item.name,item.level,item.category,item.location,item.conference,item.region,
+        ...Object.keys(item.details?.marks || {}),...(item.disciplines || [])]
         .some(value => value?.toLowerCase().includes(term)));
     results.replaceChildren(...items.map(item => {
       if (coach) return div('card',el('h3',{},profileLink(item,'search')),metrics(item));
-      return div('card',el('h3',{},link(item.name,'#program/' + item.id)),badge(item.level),
+      return div('card',el('h3',{},link(item.name,'#program/' + item.id)),affiliationTags(item),
         item.location ? el('p',{class:'muted'},item.location) : null,
         div('section',submitToProgram(account,item)));
     }));
@@ -416,7 +726,7 @@ function coachDashboard(account) {
   category.addEventListener('change',updateStandards);
   updateStandards();
   return [
-    heading('Hello, ' + program.name, 'Coach dashboard'),
+    heading('Hello, ' + program.name, ['Verified coach',program.level,program.conference,program.region].filter(Boolean).join(' · ')),
     div('standards card',
       div('section-title',el('h2',{},'Your declared standards'),link('Edit standards','#standards')),
       field('Competition category',category),
@@ -502,9 +812,10 @@ function submissions(account) {
   if (!account.submissions.length) return div('card',el('p',{},'No submissions yet.'));
   return account.submissions.map(item => div('card',el('h3',{},item.name),
     badge(item.level),badge(item.accepted_season != null ? 'Offer accepted' : item.review),
+    !item.coach_verified ? el('p',{class:'muted'},'This program is awaiting coach verification.') : null,
     item.accepted_season != null ? el('p',{},'Team season · ' + item.accepted_season) : null,
     div('section actions',
-      item.review === 'Offered' && item.accepted_season == null ? (item.season != null
+      item.coach_verified && item.review === 'Offered' && item.accepted_season == null ? (item.season != null
         ? button('Accept offer for ' + item.season,() => send('accept-offer',{id:item.id},'Offer accepted.'),{class:'primary'})
         : link('Set your expected team season','#profile')) : null,
       button('Withdraw submission',() => {
@@ -522,31 +833,43 @@ function render() {
   app.setAttribute('aria-busy','false');
   const account = state.account;
   const hash = location.hash;
+  const verification = hash.startsWith('#verify-athlete/');
   updateBrand();
   themeToggle.hidden = Boolean(account);
-  if (!account) {
-    const signingIn = hash === '#signin' || hash === '#signup';
-    navigation.replaceChildren(link('About','#about'),link('Sign up / Sign in','#signin',{class:'primary'}));
-    app.replaceChildren(...(signingIn ? [auth()] : landing()));
+  if (!account || verification) {
+    navigation.replaceChildren(link('About','#about'),
+      link('Get help','#support',{'aria-current':hash === '#support' ? 'page' : null}),
+      link('Sign up / Sign in','#signin',{class:'primary'}));
+    const publicViews = {'#signin':auth,'#signup':athleteSignupPage,'#coach-signup':auth,'#admin-signin':auth,
+      '#coach-request':coachRequestPage,'#support':supportPage,'#forgot-password':passwordResetPage};
+    const view = verification ? athleteVerificationPage(hash.slice('#verify-athlete/'.length),Boolean(account))
+      : Object.hasOwn(publicViews,hash) ? publicViews[hash]() : landing();
+    app.replaceChildren(...[view].flat());
     if (hash === '#about') document.querySelector('#about').scrollIntoView();
     return;
   }
 
-  const coach = account.role === 'coach';
+  const coach = account.role === 'coach' && !account.needs_verification;
+  const athlete = account.role === 'athlete';
+  const admin = account.role === 'administrator';
   const route = coach && hash.match(/^#athlete\/(search|submissions|team)\/(\d+)$/);
-  const programRoute = !coach && hash.match(/^#program\/(\d+)$/);
+  const programRoute = athlete && hash.match(/^#program\/(\d+)$/);
   const pages = coach
-    ? {dashboard:'Dashboard',submissions:'Submissions',team:'My Team',search:'Athlete search',standards:'Standards','edit-program':'Edit program page'}
-    : {profile:'Profile',programs:'Programs',submissions:'Submissions'};
+    ? {dashboard:'Dashboard',submissions:'Submissions',team:'My Team',search:'Athlete search',standards:'Standards','edit-program':'Edit program page',support:'Support'}
+    : athlete ? {profile:'Profile',programs:'Programs',submissions:'Submissions',support:'Support'}
+    : admin ? {'admin-codes':'Coach verification','admin-issues':'Technical issues'}
+    : {verify:'Verify coach account','coach-request':'Request a code',support:'Support'};
   const requested = route ? route[1] : programRoute ? 'programs' : hash.slice(1);
   const page = Object.hasOwn(pages,requested) ? requested : Object.keys(pages)[0];
   const navLink = ([key,title]) => link(title,'#' + key,{'aria-current':page === key ? 'page' : null});
-  const mainLinks = coach ? Object.entries(pages).slice(0,3) : Object.entries(pages);
+  const entries = Object.entries(pages);
+  const mainCount = coach || athlete ? 3 : admin ? entries.length : 1;
+  const mainLinks = entries.slice(0,mainCount);
   navigation.replaceChildren(...mainLinks.map(navLink),
     el('details',{class:'account-menu'},
       el('summary',{'aria-label':'Account menu'},el('span',{class:'avatar','aria-hidden':'true'},account.data.name.trim()[0]?.toUpperCase() || '•')),
       div('account-dropdown',el('strong',{},account.data.name),
-        coach ? Object.entries(pages).slice(3).map(navLink) : null,
+        entries.slice(mainCount).map(navLink),
         el('div',{class:'theme-options',role:'group','aria-label':'Appearance'},
           [['light','Light mode'],['dark','Dark mode']].map(([value,label]) =>
             el('button',{type:'button','data-theme-choice':value,
@@ -561,10 +884,15 @@ function render() {
     search:() => [heading('Athlete search'),directory(account,true)],
     profile:() => [heading(account.data.name,'Athlete dashboard'),athleteProfile(account)],
     programs:() => [heading('Programs'),directory(account,false)],
+    verify:() => verifyCoachPage(account),
+    'coach-request':() => coachRequestPage(account),
+    support:() => supportPage(account),
+    'admin-codes':() => administratorCodes(account),
+    'admin-issues':() => administratorIssues(account),
   };
   const view = route ? coachProfile(account,route[1],Number(route[2]))
     : programRoute ? collegeProfile(account,Number(programRoute[1])) : content[page]();
-  app.replaceChildren(...view.flat(2));
+  app.replaceChildren(...[view].flat(3).filter(element => element != null));
 }
 function refresh() {
   load().catch(error => {app.setAttribute('aria-busy','false');say(error.message,true);});
@@ -573,7 +901,8 @@ window.addEventListener('hashchange',() => {
   say('');
   const hash = location.hash;
   const submissionsView = hash === '#submissions' || /^#athlete\/(submissions|team)\//.test(hash);
-  if (!state || (state.account?.role === 'coach' && submissionsView)) refresh();
+  if (!state || state.account?.role === 'administrator' || hash === '#support'
+      || (state.account?.role === 'coach' && submissionsView)) refresh();
   else render();
   if (hash !== '#about') window.scrollTo(0,0);
 });

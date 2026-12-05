@@ -174,8 +174,22 @@ textarea { resize: vertical; }
 .role-switch { display: grid; grid-template-columns: repeat(2,1fr); gap: .8rem; margin-bottom: 1rem; }
 .role-switch button, .auth input, .auth .primary { border-radius: 999px; }
 .auth .primary { justify-self: stretch; }
-.auth-footer { text-align: center; margin: 1rem 0 .3rem; }
-.demo-button { display: block; margin: .75rem auto 0; }
+.password-field { display: grid; gap: .5rem; }
+.forgot-password { justify-self: end; font-size: .875rem; }
+.auth-footer { display: flex; justify-content: center; flex-wrap: wrap; gap: .65rem 1rem; margin: 1rem 0 .3rem; }
+.auth-footer:empty { display: none; }
+.text-button { color: var(--blue); background: transparent; padding: 0; border: 0; text-decoration: underline; text-underline-offset: .18em; }
+.demo-button { display: block; margin: 1rem auto 0; }
+.support-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .65rem 1rem; }
+.support-footer .muted { font-size: .875rem; }
+.admin-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,360px),1fr)); align-items: start; }
+.admin-list { margin: 0; padding: 0; list-style: none; }
+.admin-list li { padding: .9rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.admin-list li:last-child { border-bottom: 0; padding-bottom: 0; }
+.admin-list p { margin-bottom: .35rem; }
+.admin-list p:last-child { margin-bottom: 0; }
+.issued-code { border-color: var(--teal); }
+.issued-code input { font-family: ui-monospace, monospace; }
 .block { margin-bottom: .75rem; }
 .detail { overflow-wrap: anywhere; }
 
@@ -244,6 +258,12 @@ textarea { resize: vertical; }
 .recruit-profile { display: grid; gap: clamp(1.25rem,3vw,2rem); }
 .profile-header { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
 .profile-identity { flex: 1 1 12rem; min-width: 0; }
+.profile-headshot { display: block; width: 104px; height: 104px; object-fit: cover; border-radius: 14px; background: var(--input); }
+.headshot-preview { display: grid; justify-items: start; gap: .35rem; }
+.headshot-preview:empty { display: none; }
+.headshot-picker { display: grid; align-content: start; gap: .5rem; }
+.headshot-picker button { justify-self: start; }
+.height-fields { grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start; }
 .profile-header h2 { margin: 0 0 .55rem; font-size: clamp(1.45rem,3.5vw,2.1rem); }
 .profile-tags { display: flex; flex-wrap: wrap; gap: .35rem; }
 .profile-tags .tag { margin: 0; }
