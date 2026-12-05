@@ -215,6 +215,52 @@ class ApplicationSharingTest(TrackerTestCase):
             self.request('save', {**standards, 'category': 'Men'}, coach)
             check(athletic, overall)
 
+    def test_academic_display_is_coach_only_and_respects_shared_gpa(self):
+        athlete = self.athlete()
+        coach, other_coach = self.programs()
+        program, _ = self.state(athlete)['programs']
+        profile = {**self.state(athlete)['data'], 'gpa': 2.3, 'sat': 1600,
+                   'discover': True, 'search_visible': ['gpa', 'academic', 'overall']}
+        self.request('save', profile, athlete)
+        self.request('save', {'category': 'Women', 'events': {}, 'scores': {'academic': 70}}, coach)
+        self.request('submit', {'id': program['id'], 'confirm_full_profile': True}, athlete)
+        athlete_state = self.state(athlete)
+        self.assertNotIn('academic', athlete_state)
+        self.assertEqual(athlete_state['data']['gpa'], 2.3)
+
+        state = self.state(coach)
+        self.assertEqual(state['data']['academic_display'], 'index')
+        self.assertEqual(state['submissions'][0]['scores']['academic'], 72)
+        self.assertNotIn('eligible', state['submissions'][0]['scores'])
+
+        switches = {'athletic': True, 'overall': True}
+        settings = {**switches, 'academic_display': 'eligibility'}
+        self.request('save-recruiting-scores', settings, athlete, 403)
+        self.request('save-recruiting-scores', {**switches, 'academic_display': 'both'}, coach, 400)
+        self.request('save-recruiting-scores', settings, coach)
+        self.request('save-recruiting-scores', switches, coach)
+        self.assertEqual(self.state(coach)['data']['academic_display'], 'eligibility')
+        self.assertEqual(self.state(other_coach)['data']['academic_display'], 'index')
+        self.assertEqual(self.state(other_coach)['athletes'][0]['scores']['academic'], 72)
+
+        for gpa, eligibility in ((2.3, True), (2.29, False), (None, None)):
+            self.request('save', {**profile, 'gpa': gpa}, athlete)
+            state = self.state(coach)
+            for item in (state['submissions'][0], state['athletes'][0]):
+                self.assertIs(item['scores']['eligible'], eligibility)
+                self.assertNotIn('academic', item['scores'])
+            if gpa == 2.3:
+                self.assertEqual(state['submissions'][0]['scores']['overall'], 100)
+                self.assertEqual(state['submissions'][0]['status'], 'Meets standards')
+
+        self.request('save', {**profile, 'search_visible': ['academic']}, athlete)
+        state = self.state(coach)
+        self.assertNotIn('eligible', state['athletes'][0]['scores'])
+        self.assertIs(state['submissions'][0]['scores']['eligible'], True)
+        self.request('save', {**profile, 'search_visible': ['gpa']}, athlete)
+        self.assertIs(self.state(coach)['athletes'][0]['scores']['eligible'], True)
+        self.assertNotIn('academic', self.state(other_coach)['athletes'][0]['scores'])
+
     def test_new_application_shares_the_full_profile_with_the_receiving_program(self):
         athlete = self.athlete()
         coach, other_coach = self.programs()

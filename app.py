@@ -36,6 +36,8 @@ REVIEW_STATUSES = ('Submitted', 'Interested', 'Closed', 'Offered')
 BACKGROUND_FIELDS = ('high_school', 'club_team', 'hometown', 'graduation_year')
 SUPPORT_STATUSES = ('Open', 'In progress', 'Resolved')
 DEFAULT_RECRUITING_SCORES = {'athletic': True, 'overall': True}
+ACADEMIC_DISPLAYS = ('index', 'eligibility')
+ELIGIBLE_GPA = 2.3
 COACH_CODE_LIFETIME = 7 * 86400
 
 
@@ -210,9 +212,13 @@ def recruiting_scores(program):
 
 
 def save_recruiting_scores(data):
-    if data.keys() != DEFAULT_RECRUITING_SCORES.keys() or not all(isinstance(value, bool) for value in data.values()):
+    switches = {key: value for key, value in data.items() if key != 'academic_display'}
+    if switches.keys() != DEFAULT_RECRUITING_SCORES.keys() or not all(isinstance(value, bool) for value in switches.values()):
         raise ValueError('Choose whether to enable each recruiting score.')
-    return data
+    settings = {'recruiting_scores': switches}
+    if 'academic_display' in data:
+        settings['academic_display'] = option(data['academic_display'], ACADEMIC_DISPLAYS)
+    return settings
 
 
 def program_page(program):
@@ -345,7 +351,7 @@ def headshot_url(public_id):
     return '/api/headshot/' + public_id if public_id else None
 
 
-def project(profile, allowed, photo_id):
+def project(profile, allowed, photo_id, *, academic_display):
     details = {key: profile.get(key) for key in ('marks', 'gpa', 'sat', 'act', 'contact', 'height_inches') if key in allowed}
     if 'marks' in allowed and profile.get('seasonal_marks'):
         details['seasonal_marks'] = profile['seasonal_marks']
@@ -353,11 +359,17 @@ def project(profile, allowed, photo_id):
         details['phone'] = profile.get('phone')
     if 'background' in allowed:
         details.update({key: profile.get(key) for key in BACKGROUND_FIELDS})
+    scores = {}
+    if academic_display == 'eligibility':
+        if 'gpa' in allowed:
+            gpa = profile.get('gpa')
+            scores['eligible'] = None if gpa is None else gpa >= ELIGIBLE_GPA
+    elif 'academic' in allowed:
+        scores['academic'] = academic_index(profile)
     return {'name': profile['name'], 'category': profile['category'],
             'headshot_url': headshot_url(photo_id),
             'disciplines': disciplines(best_marks(profile)) if 'marks' in allowed else [],
-            'details': details,
-            'scores': {'academic': academic_index(profile)} if 'academic' in allowed else {}}
+            'details': details, 'scores': scores}
 
 
 def can_share_program_evaluation(program, allowed):
@@ -393,6 +405,7 @@ def dashboard(db, user):
     if not athlete:
         data['standards'] = standards_by_category(data)
         data['recruiting_scores'] = score_options
+        data.setdefault('academic_display', 'index')
     if athlete:
         data['search_visible'] = shared_fields(data, 'search_visible')
         data.pop('visible', None)
@@ -410,7 +423,6 @@ def dashboard(db, user):
             if matching is not None and recruiting_scores(program)['athletic']:
                 item['athletic_fit'] = history.fit(data, matching)
             result['programs'].append(item)
-        result['academic'] = academic_index(data)
         rows = db.execute('SELECT s.*, u.data other, u.coach_verified_at FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
     else:
@@ -425,7 +437,8 @@ def dashboard(db, user):
             program = program_for_category(data, profile['category'])
             if profile['discover'] and program is not None:
                 allowed = shared_fields(profile, 'search_visible')
-                item = {'id': row['id'], **project(profile, allowed, row['public_id'])}
+                item = {'id': row['id'], **project(profile, allowed, row['public_id'],
+                                                   academic_display=data['academic_display'])}
                 include_championship_score(item, history, profile, program, allowed)
                 if score_options['overall'] and can_share_program_evaluation(program, allowed):
                     fit, _ = program_fit(profile, program)
@@ -453,7 +466,7 @@ def dashboard(db, user):
         else:
             matching_program = program_for_category(program, profile['category'])
             allowed = FIELDS if row['full_profile'] else shared_fields(profile, 'application_visible')
-            item.update(project(profile, allowed, row['public_id']))
+            item.update(project(profile, allowed, row['public_id'], academic_display=data['academic_display']))
             if row['full_profile']:
                 item['details']['target_division'] = profile['level']
             item['needs_review'] = bool(row['needs_review'])
@@ -667,7 +680,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == 'save-program-page':
                 saved['page'] = save_program_page(data)
             elif action == 'save-recruiting-scores':
-                saved['recruiting_scores'] = save_recruiting_scores(data)
+                saved.update(save_recruiting_scores(data))
             else:
                 updated = save_program({**data, 'name': saved['name'], 'level': saved['level']})
                 standards = standards_by_category(saved)

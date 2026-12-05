@@ -402,7 +402,7 @@ function coachSearchSharing(profile) {
     el('label',{class:'check block'},input('discover','yes',{type:'checkbox',checked:profile.discover}),'List me in coach search'),
     div('fields',Object.entries(labels).filter(([key]) => key !== 'athletic').map(([key,label]) =>
       el('label',{class:'check'},input('search_visible',key,{type:'checkbox',checked:profile.search_visible.includes(key)}),label))),
-    el('p',{class:'muted section'},'Sharing event marks shares event groups and your Scoring result where the program enables it. Sharing your Program recruit score requires sharing the marks or academic index the program uses.'));
+    el('p',{class:'muted section'},'Sharing GPA also shares eligibility with coaches who use that view. Sharing event marks also shares event groups and any available Scoring result. Sharing your Program recruit score requires sharing the marks or academic index the program uses.'));
 }
 
 function headshotImage(src, alt) {
@@ -490,9 +490,7 @@ function athleteProfile(account) {
       search_visible:new FormData(target).getAll('search_visible')
     },'Profile saved.');
   };
-  return [div('card', el('strong',{},labels.academic),
-    el('span',{class:'score'},account.academic == null ? '—' : account.academic + '/100')),
-    div('card section',
+  return div('card',
     el('h2',{},'Athlete profile'),
     form(save,
     div('fields',field('Display name',input('name',d.name,{required:true,maxlength:80})),
@@ -518,7 +516,7 @@ function athleteProfile(account) {
       div('fields',field('Email or other contact',input('contact',d.contact,{maxlength:120})),
         field('Phone number',input('phone',d.phone,{type:'tel',maxlength:40})))),
     coachSearchSharing(d),
-    submit('Save profile')))];
+    submit('Save profile')));
 }
 function standardsSelector(program) {
   const control = select('category',state.categories,standardsCategory ?? program.category);
@@ -528,21 +526,29 @@ function standardsSelector(program) {
   control.addEventListener('change',() => {standardsCategory = control.value;});
   return control;
 }
-function recruitingScoreSettings(options) {
+function recruitingScoreSettings(program) {
+  const options = program.recruiting_scores;
+  const supportsAcademicDisplay = Object.hasOwn(program,'academic_display');
   const scores = [
     ['athletic','Compares PRs with championship benchmarks.'],
     ['overall','Uses your saved event and academic standards. The recruit score minimum applies while enabled.']
   ];
+  const academic = el('select',{name:'academic_display'},
+    el('option',{value:'index'},labels.academic),el('option',{value:'eligibility'},'Eligibility'));
+  academic.value = program.academic_display;
   return div('card',el('h2',{},'Recruiting scores'),
     el('p',{class:'muted'},'These settings apply to all competition categories in your program.'),
-    form(data => send('save-recruiting-scores',{
-      athletic:data.athletic === 'on', overall:data.overall === 'on'
+    form(({athletic,overall,academic_display}) => send('save-recruiting-scores',{
+      athletic:athletic === 'on', overall:overall === 'on', academic_display
     },'Recruiting score settings saved.'),
     ...scores.map(([key,description]) => el('label',{class:'score-setting'},
       el('span',{class:'score-setting-copy'},el('strong',{id:`score-label-${key}`},labels[key]),
         el('small',{id:`score-description-${key}`,class:'muted'},description)),
       input(key,'on',{type:'checkbox',role:'switch',checked:options[key],
         'aria-labelledby':`score-label-${key}`,'aria-describedby':`score-description-${key}`}))),
+    supportsAcademicDisplay ? field('Academic display',academic) : null,
+    el('small',{class:'muted'},supportsAcademicDisplay ? 'Eligibility uses an unweighted GPA of 2.3 or higher.'
+      : 'Restart TrackSpot and reload this page to change the academic display.'),
     submit('Save score settings')));
 }
 function coachStandards(d) {
@@ -587,11 +593,20 @@ function eventBadges(details) {
   return profileMarks(details).map(({event,value,season}) => eventBadge(event,value,season));
 }
 
+const academicKey = program => program.academic_display === 'eligibility' ? 'eligible' : 'academic';
+
+function eligibilityIndicator(eligible) {
+  if (eligible == null) return el('span',{class:'muted'},'Unknown');
+  return el('span',{class:'eligibility-icon ' + (eligible ? 'is-eligible' : 'is-ineligible'),
+    role:'img','aria-label':eligible ? 'Yes' : 'No'},eligible ? '✓' : '✕');
+}
+
 function metrics(item) {
   const parts = [
     ...(item.disciplines || []).map(disciplineBadge),
     ...Object.entries(item.scores || {}).filter(([key]) => labels[key]).map(([key,value]) =>
       badge(labels[key] + ' ' + (value == null ? 'unavailable' : value + '/100'))),
+    Object.hasOwn(item.scores,'eligible') ? el('span',{class:'tag'},'Eligible ',eligibilityIndicator(item.scores.eligible)) : null,
     ...eventBadges(item.details)
   ];
   for (const [key,value] of Object.entries(item.details || {})) {
@@ -638,8 +653,8 @@ function profileFacts(details, fields) {
 }
 
 function profileScore(key, score) {
-  return div('profile-score ' + key,el('span',{},labels[key]),
-    el('strong',{},score == null ? '—' : score));
+  return div('profile-score ' + key,el('span',{},key === 'eligible' ? 'Eligible' : labels[key]),
+    el('strong',{},key === 'eligible' ? eligibilityIndicator(score) : (score ?? '—')));
 }
 
 function benchmarkDetails(fit) {
@@ -675,6 +690,7 @@ function coachProfile(account, source, id) {
   const title = heading('Athlete profile');
   if (!item) return [back,title,div('card',el('h2',{},'Profile unavailable'))];
 
+  const academic = academicKey(account.data);
   const seasons = account.roster[id] ?? [];
   const season = (source === 'team' ? seasons[0] : item.season) ?? seasons[0];
   const accepted = item.accepted_season != null;
@@ -706,7 +722,7 @@ function coachProfile(account, source, id) {
       applicationView ? div('profile-meta',
         div('profile-season',el('small',{},'Team season'),el('strong',{},season == null ? '—' : fallSeason(season))),
         item.needs_review ? reviewIndicator() : null) : null),
-    div('profile-summary',profileScore('academic',item.scores.academic),
+    div('profile-summary',profileScore(academic,item.scores[academic]),
       account.data.recruiting_scores.athletic ? profileScore('athletic',item.scores.athletic) : null,toggle),
     item.athletic_fit ? benchmarkDetails(item.athletic_fit) : null,
     Object.hasOwn(item.scores,'athletic') && item.scores.athletic == null
@@ -885,7 +901,8 @@ function coachList(account, team) {
   const year = select('season',seasons,team ? currentYear : seasons[0]);
   const filter = select('discipline',['All disciplines',...disciplines]);
   const options = account.data.recruiting_scores;
-  const scoreSorts = {'Highest academic fit':'academic'};
+  const academic = academicKey(account.data);
+  const scoreSorts = {[academic === 'eligible' ? 'Eligible first' : 'Highest academic index']:academic};
   if (options.athletic) scoreSorts['Highest Scoring'] = 'athletic';
   if (options.overall) scoreSorts['Highest Program recruit score'] = 'overall';
   const sort = select('sort',team ? ['Name A–Z','Name Z–A'] :
@@ -911,7 +928,9 @@ function coachList(account, team) {
              : div('recruit-scores',
                options.athletic ? fitGauge('athletic',labels.athletic,item.scores.athletic) : null,
                options.overall ? fitGauge('overall',labels.overall,item.scores.overall) : null,
-               fitGauge('academic','Academic fit',item.scores.academic)),
+               academic === 'eligible' ? div('recruit-score eligible',
+                 el('strong',{class:'eligibility-reading'},eligibilityIndicator(item.scores.eligible)),el('small',{},'Eligible'))
+                 : fitGauge('academic',labels.academic,item.scores.academic)),
         team ? button('Remove',() => {
           if (window.confirm('Remove ' + item.name + ' from the ' + season + ' roster?')) {
             send('roster-remove',{id:item.id,season},'Removed from My Team.');
@@ -1006,7 +1025,7 @@ function render() {
   const content = {
     dashboard:() => coachDashboard(account),
     'edit-program':() => [heading('Edit program page'),programPageEditor(account.data)],
-    standards:() => [heading('Standards'),recruitingScoreSettings(account.data.recruiting_scores),coachStandards(account.data)],
+    standards:() => [heading('Standards'),recruitingScoreSettings(account.data),coachStandards(account.data)],
     submissions:() => coach ? coachList(account,false) : [heading('Submissions'),submissions(account)],
     team:() => coachList(account,true),
     search:() => [heading('Athlete search'),directory(account,true)],

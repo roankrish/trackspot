@@ -255,7 +255,13 @@ textarea { resize: vertical; }
 .recruit-marks .tag { margin: 0; }
 .recruit-scores { display: flex; justify-self: end; gap: clamp(.35rem,2vw,1.5rem); }
 .recruit-score { color: var(--teal); display: grid; justify-items: center; min-width: 4.2rem; text-align: center; }
-.recruit-score.academic { color: var(--academic); }
+.recruit-score.academic, .recruit-score.eligible { color: var(--academic); }
+.eligibility-reading { display: grid; place-items: center; min-height: 3rem; }
+.eligibility-icon { font-size: 1.3em; font-weight: 800; line-height: 1; }
+.eligibility-icon.is-eligible { color: #166534; }
+.eligibility-icon.is-ineligible { color: #b4232a; }
+[data-theme="dark"] .eligibility-icon.is-eligible { color: #86efac; }
+[data-theme="dark"] .eligibility-icon.is-ineligible { color: #ff7a84; }
 .recruit-score.overall { color: var(--blue); max-width: 5.5rem; }
 .recruit-score small { font-size: .72rem; }
 .fit-reading { display: grid; place-items: center; font-variant-numeric: tabular-nums; }
@@ -311,7 +317,8 @@ textarea { resize: vertical; }
   padding: .85rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--input); font-weight: 650;
 }
 .profile-score strong { color: var(--teal); font-size: 1.65rem; font-variant-numeric: tabular-nums; }
-.profile-score.academic strong { color: var(--academic); }
+.profile-score.academic strong, .profile-score.eligible strong { color: var(--academic); }
+.profile-score.eligible strong { font-size: 1.2rem; }
 .benchmark-details { margin-block-start: .75rem; }
 .benchmark-details p { margin: 0 0 .5rem; }
 .benchmark-details ul { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }
