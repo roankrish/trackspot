@@ -420,8 +420,9 @@ def dashboard(db, user):
             if matching is not None and recruiting_scores(program)['athletic']:
                 item['athletic_fit'] = history.fit(data, matching)
             result['programs'].append(item)
-        result['results'] = [{**item, 'beats_pr': progression.beats_listed(item, data)}
-                             for item in progression.load(db, user['id'])]
+        results = progression.load(db, user['id'])
+        new_prs = progression.new_prs(results, data)
+        result['results'] = [{**item, 'beats_pr': item['id'] in new_prs} for item in results]
         result['visits_waiting'] = sum(item['visit_waiting'] for item in timeline.athlete_threads(db, user['id']))
         rows = db.execute('SELECT s.*, u.data other, u.coach_verified_at FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
@@ -856,9 +857,10 @@ class Handler(BaseHTTPRequestHandler):
         elif action == 'delete-result':
             progression.delete(db, uid, data['id'])
         else:
-            result = next((item for item in progression.load(db, uid) if item['id'] == data['id']), None)
+            results = progression.load(db, uid)
             profile = json.loads(user['data'])
-            if result is None or not progression.beats_listed(result, profile):
+            result = next((item for item in results if item['id'] == data['id']), None)
+            if result is None or result['id'] not in progression.new_prs(results, profile):
                 raise ValueError('This result is unavailable or no better than your listed PR.')
             profile.setdefault('seasonal_marks', {}).setdefault(result['season'], {})[result['event']] = result['mark']
             db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(profile), uid))

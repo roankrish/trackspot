@@ -53,8 +53,20 @@ def load(db, athlete):
 
 
 def beats_listed(result, profile):
-    listed = profile.get('seasonal_marks', {}).get(result['season'], {}).get(result['event'])
+    # Older PRs were saved without an indoor or outdoor label.
+    listed = profile.get('seasonal_marks', {}).get(result['season'], {}).get(
+        result['event'], profile.get('marks', {}).get(result['event']))
     return listed is None or improvement(result['event'], listed, result['mark']) > 0
+
+
+def new_prs(results, profile):
+    """Return the ids worth offering as PRs: each event and season's best result, if it beats the listed PR."""
+    best = {}
+    for result in results:
+        key = result['event'], result['season']
+        if key not in best or improvement(result['event'], best[key]['mark'], result['mark']) > 0:
+            best[key] = result
+    return {result['id'] for result in best.values() if beats_listed(result, profile)}
 
 
 def format_mark(event, value):
@@ -64,7 +76,7 @@ def format_mark(event, value):
         value = round(value, 2)
         if value >= 60:
             return f'{int(value // 60)}:{value % 60:05.2f}'
-        return f'{value:.2f}s'
+        return f'{value:.2f} s'
     return f'{value:g} m' if unit == 'meters' else f'{value:g} points'
 
 

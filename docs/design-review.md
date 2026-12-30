@@ -63,3 +63,41 @@ clipped or split names, including a 52-character name.
 Remaining, low priority: a faint hairline at the top corner over a pure white photo (one attempt did not remove it), very
 long names lose impact, and the phone navigation is tight beside the account menu.
 Not verified: a real action photo. Tests used generated images.
+
+## Phases 3 to 6: Coach home, recruit view, contact timeline, program finder
+
+References: `04` (coach home), `05` (recruit), `06` (timeline), `02` and `03` (finder). "Reviewer" is an independent
+reviewer who judged images only and had not seen the work. It scored each screen twice.
+
+| Screen | Pass | Layout | Hierarchy | Spacing | Detail | Fit |
+|---|---|---|---|---|---|---|
+| Coach home | Reviewer 1 | 4 | 5 | 4 | 4 | 5 |
+| Coach home | Reviewer 2 | 5 | 5 | 4 | 4 | 5 |
+| Recruit view | Reviewer 1 | 4 | 4 | 4 | 4 | 5 |
+| Recruit view | Reviewer 2 | 4 | 5 | 4 | 4 | 5 |
+| Recruit view | Own, after the last fix | 5 | 5 | 4 | 4 | 5 |
+| Timeline | Reviewer 1 | 5 | 5 | 4 | 4 | 5 |
+| Timeline | Reviewer 2 | 5 | 5 | 4 | 5 | 5 |
+| Finder start | Reviewer 1 | 3 | 4 | 4 | 3 | 4 |
+| Finder start | Reviewer 2 | 5 | 5 | 5 | 4 | 5 |
+| Finder question | Reviewer 1 | 4 | 4 | 3 | 4 | 4 |
+| Finder question | Reviewer 2 | 5 | 5 | 4 | 4 | 5 |
+
+Changed, by screen:
+
+- **Coach home:** the target form showed when it should have been hidden, and the roster card had no icon.
+- **Recruit view:** the callout covered neighboring points, then sat too far from its own. It now avoids points, has a
+  connector, and has headroom above medium-width charts. On phones it sits below the chart.
+- **Timeline:** Confirm and Decline now share a row on phones.
+- **Finder start:** shapes were cut off inside the window, the title sat low, and outline shapes looked like placeholders.
+- **Finder question:** the grid went from four to six columns at 850px, repeated "Not ruled out" links are gone, filtered
+  results are centered, and the phone panel is docked to the bottom edge.
+
+Checks at 850, 1440, and 390px: no console errors, horizontal overflow, or text contrast failures. The full set also passed
+in dark mode at 850px. Browser flows cover both roles, keyboard use, reduced motion, and loading errors with retry. The
+finder grid was tested with 28 temporary programs in a scratch database.
+
+Remaining, low priority: the roster card is wide for its content, the summary panel has empty space beside a tall chart,
+timeline entries are looser than the reference, and on phones Timeline, Results, and Find your program are in the account
+menu, so the visit count isn't visible in the header.
+Not checked: the reviewer did not rescore the last recruit view and finder fixes, or see phone content below the first screen.

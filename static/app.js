@@ -25,11 +25,28 @@ function el(tag, attrs = {}, ...children) {
   element.append(...children.flat().filter(child => child != null));
   return element;
 }
+function svg(tag, attrs, ...children) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for (const [name,value] of Object.entries(attrs)) element.setAttribute(name,value);
+  element.append(...children);
+  return element;
+}
+const iconPaths = {
+  check:'M5 12.5l4.5 4.5L19 7.5', inbox:'M4 13l2.5-8h11L20 13v6H4zM4 13h5l1 2.5h4l1-2.5h5',
+  person:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20c1-4 4-5.5 7.5-5.5M18 14v6M15 17h6',
+  calendar:'M5 6h14v14H5zM5 10.5h14M9 3.5V8M15 3.5V8', arrow:'M5 12h14M13 6l6 6-6 6',
+  call:'M6 4h3.5l1.5 4-2 1.6a11 11 0 0 0 5.4 5.4L16 13l4 1.500V18a2 2 0 0 1-2 2A14 14 0 0 1 4 6a2 2 0 0 1 2-2z',
+  message:'M4 5h16v11H11l-4.500 4v-4H4z', meet:'M6 21V4M6 5h12l-2.500 4L18 13H6',
+  application:'M6 3.500h8l4 4V20.500H6zM14 3.500v4h4M9 12h6M9 16h6', lock:'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3'
+};
+iconPaths.visit = iconPaths.calendar;
+const icon = name => svg('svg',{class:'icon',viewBox:'0 0 24 24','aria-hidden':'true'},svg('path',{d:iconPaths[name]}));
+const plural = (count, one, many = one + 's') => `${count} ${count === 1 ? one : many}`;
 const div = (cls, ...children) => el('div', {class:cls}, ...children);
 const button = (text, click, attrs = {}) => el('button', {type:'button', onclick:click, ...attrs}, text);
 const heading = (text, detail) => div('page-heading', el('h1',{},text),
   detail ? el('p',{class:'muted'},detail) : null);
-const link = (text, href, attrs = {}) => el('a',{href,...attrs},text);
+const link = (text, href, attrs = {}) => el('a',{href,...attrs},...[text].flat());
 const field = (label, control) => el('label',{},label,
   control.tagName === 'SELECT' ? el('span',{class:'select-control'},control) : control);
 const input = (name, value = '', attrs = {}) => el('input',{name,value,...attrs});
@@ -51,16 +68,24 @@ function say(message, error = false) {
   notice.className = 'wrap notice' + (error ? ' error' : '');
   notice.textContent = message;
 }
+// Browsers describe a lost connection as "Failed to fetch".
+const request = (url, options) => fetch(url,options).catch(() => {
+  throw new Error('TrackSpot couldn’t be reached. Check your connection and try again.');
+});
 async function load() {
-  const response = await fetch('/api/state');
+  const response = await request('/api/state');
   if (!response.ok) throw new Error('Could not load the tracker.');
   state = await response.json();
   if (state.account?.role !== 'coach') standardsCategory = undefined;
   if (state.account?.role !== 'administrator') issuedCode = undefined;
+  if (!state.account) {
+    resetTimeline();
+    resetFinder();
+  }
   render();
 }
 async function post(action, data) {
-  const response = await fetch('/api/' + action, {
+  const response = await request('/api/' + action, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
   });
   const payload = await response.json();
@@ -391,7 +416,7 @@ function eventEditor(title, entries, seasonal) {
   });
   Object.entries(entries).forEach(([event,value]) => add(event,value,'unassigned'));
   return el('fieldset',{},el('legend',{},title),
-    seasonal ? el('p',{class:'muted'},'Add an indoor and an outdoor PR for the same event. Assign a season to older PRs to use them for Scoring.') : null,
+    seasonal ? el('p',{class:'muted'},'Add an indoor and an outdoor PR for the same event. Assign a season to older PRs to use them for Scoring. ',link('Add dated results','#results')) : null,
     rows,button('Add event',() => add(undefined,'').focus()));
 }
 function eventValues(target, bySeason = false) {
@@ -574,7 +599,7 @@ function athleteProfile(account) {
   const actionPhoto = photoPicker({label:'Action photo',saved:account.action_photo_url,openLabel:'Open public action photo',
     savedImage:account.action_photo_url && el('img',{class:'action-photo-preview',src:account.action_photo_url,alt:'Your saved action photo'}),
     render:renderActionPhoto,
-    hint:'Fills the header of your profile. Wide photos with you on the right work best. Anyone with the link can view it. JPG, PNG, or WebP up to 10 MB.'});
+    hint:'Fills the header of your profile. Programs you apply to can see it, and anyone with the link can view it. Wide photos with you on the right work best. JPG, PNG, or WebP up to 10 MB.'});
   const save = ({height_feet,height_remainder,...data},target) => {
     if (!height_feet && height_remainder) throw new Error('Enter the feet for your height.');
     return send('save',{
@@ -642,6 +667,16 @@ function recruitingScoreSettings(program) {
     el('small',{class:'muted'},supportsAcademicDisplay ? 'Eligibility uses an unweighted GPA of 2.3 or higher.'
       : 'Restart TrackSpot and reload this page to change the academic display.'),
     submit('Save score settings')));
+}
+function standardsSharing(program) {
+  return div('card',el('h2',{},'Show standards to athletes'),
+    form(({publish}) => send('save-standards-sharing',{publish:publish === 'on'},'Standards sharing saved.'),
+      el('label',{class:'score-setting'},el('span',{class:'score-setting-copy'},
+        el('strong',{id:'publish-label'},'Publish event cutoffs and academic minimum'),
+        el('small',{id:'publish-description',class:'muted'},'Every athlete will see them on your program page and in Find your program. Your recruit score minimum and screening margin stay private.')),
+        input('publish','on',{type:'checkbox',role:'switch',checked:program.publish_standards === true,
+          'aria-labelledby':'publish-label','aria-describedby':'publish-description'})),
+      submit('Save sharing')));
 }
 function coachStandards(d) {
   const category = standardsSelector(d);
@@ -783,8 +818,7 @@ function coachProfile(account, source, id) {
   const item = applicationView ? submitted : account.athletes.find(athlete => athlete.id === id);
   const back = link(source === 'search' ? 'Back to athlete search' : source === 'team' ? 'Back to My Team' : 'Back to submissions',
     '#' + source,{class:'profile-back'});
-  const title = heading('Athlete profile');
-  if (!item) return [back,title,div('card',el('h2',{},'Profile unavailable'))];
+  if (!item) return [back,heading('Athlete profile'),div('card',el('h2',{},'Profile unavailable'))];
 
   const academic = academicKey(account.data);
   const seasons = account.roster[id] ?? [];
@@ -810,14 +844,18 @@ function coachProfile(account, source, id) {
     toggle.setAttribute('aria-expanded',String(open));
     toggle.textContent = open ? 'Less Info' : 'More Info';
   },{'aria-controls':moreInfo.id,'aria-expanded':'false'});
-  return [back,title,div('card recruit-profile',
-    div('profile-header',
+  const photo = item.action_photo_url
+    ? el('img',{class:'recruit-photo',src:item.action_photo_url,alt:item.name + ' competing',onerror:() => photo.remove()}) : null;
+  return [back,div('card recruit-header' + (photo ? ' has-photo' : ''),photo,
       item.headshot_url ? headshotImage(item.headshot_url,item.name + ' headshot') : null,
-      div('profile-identity',el('h2',{},item.name),
+      div('profile-identity',el('h1',{},item.name),
         div('profile-tags',badge(item.category),item.disciplines.map(disciplineBadge))),
       applicationView ? div('profile-meta',
         div('profile-season',el('small',{},'Team season'),el('strong',{},season == null ? '—' : fallSeason(season))),
-        item.needs_review ? reviewIndicator() : null) : null),
+        item.needs_review ? reviewIndicator() : null,
+        link('Timeline','#timeline/' + id)) : null),
+    progressionSection(id),
+    div('card recruit-profile',
     div('profile-summary',profileScore(academic,item.scores[academic]),
       account.data.recruiting_scores.athletic ? profileScore('athletic',item.scores.athletic) : null,toggle),
     item.athletic_fit ? benchmarkDetails(item.athletic_fit) : null,
@@ -858,7 +896,7 @@ function confirmApplication(program, existing = false) {
   const dialog = el('dialog',{class:'application-dialog','aria-labelledby':'application-title','aria-describedby':'application-disclosure'},
     el('h2',{id:'application-title'},existing ? 'Update application to ' + program.name : 'Apply to ' + program.name),
     el('div',{id:'application-disclosure'},
-      el('p',{},'The coaches at ',el('strong',{},program.name),' will see your full recruiting profile, including your PRs, grades and test scores, headshot, height, school and recruiting details, and any contact information you entered.'),
+      el('p',{},'The coaches at ',el('strong',{},program.name),' will see your full recruiting profile, including your PRs, grades and test scores, dated results, headshot, action photo, height, school and recruiting details, and any contact information you entered.'),
       el('p',{},'Updates you save to your profile will also be visible to this program while your application is active. You can withdraw it from Submissions.')),
     el('form',{method:'dialog',class:'actions section'},
       el('button',{type:'submit',value:'cancel',autofocus:true},'Cancel'),
@@ -879,6 +917,13 @@ function submitToProgram(account, program) {
   return button(sent ? 'Submitted' : 'Submit application',() => confirmApplication(program),{class:'primary',disabled:sent});
 }
 
+function postedStandards(account, {events,academic}) {
+  const items = [...Object.entries(events).map(([event,value]) => div('standard',badge(event,eventDiscipline(event)),el('strong',{},displayMark(event,value)))),
+    academic == null ? null : div('standard',badge('Academic index minimum'),el('strong',{},academic))].filter(Boolean);
+  return div('card',el('h2',{},'Posted standards'),items.length ? div('standard-grid',items)
+    : el('p',{class:'muted'},`No standards posted for ${account.data.category}’s events.`));
+}
+
 function collegeProfile(account, id) {
   const program = account.programs.find(item => item.id === id);
   const back = link('Back to programs','#programs');
@@ -888,6 +933,7 @@ function collegeProfile(account, id) {
       el('p',{class:'program-description'},program.description || 'This program hasn’t posted a description yet.'),
       program.website ? link('Official website',program.website,{target:'_blank',rel:'noopener noreferrer'}) : null,
       div('section',submitToProgram(account,program))),
+    program.standards ? postedStandards(account,program.standards) : null,
     Object.hasOwn(program,'athletic_fit') ? div('card',el('h2',{},labels.athletic),
       program.athletic_fit ? div('',el('strong',{class:'score'},program.athletic_fit.score + '/100'),
         benchmarkDetails(program.athletic_fit))
@@ -930,8 +976,78 @@ function displayMark(event, value) {
   return state.events[event] === 'meters' ? value + ' m' : state.events[event] === 'points' ? value + ' pts' : formatDecimal(value,2) + ' s';
 }
 
+// Each filter supplies both the number on a coach home card and the list it opens.
+const applicantFilters = {
+  'meets-standards':{label:'Meets standards',test:item => item.status === 'Meets standards'},
+  'needs-review':{label:'To review',test:item => item.needs_review},
+  accepted:{label:'Accepted, not on roster',test:(item,account) =>
+    item.accepted_season != null && !account.roster[item.id]?.includes(item.accepted_season)}
+};
+const filterApplicants = (account, key) => account.submissions.filter(item => applicantFilters[key].test(item,account));
+
+function progressRing(value, total, caption) {
+  const radius = 42, length = 2 * Math.PI * radius;
+  const share = total ? Math.min(1,value / total) : 0;
+  const ring = svg('svg',{class:'ring',viewBox:'0 0 100 100','aria-hidden':'true'},
+    svg('circle',{class:'ring-track',cx:50,cy:50,r:radius}));
+  if (share) ring.append(svg('circle',{class:'ring-value',cx:50,cy:50,r:radius,
+    'stroke-dasharray':`${share * length} ${length}`,transform:'rotate(-90 50 50)'}));
+  return div('ring-wrap',ring,div('ring-text',el('strong',{},Math.round(100 * value / total) + '%'),el('small',{},caption)));
+}
+
+// Tones: met (good news), action (needs a reply), info (status only), clear (nothing waiting).
+function alertCard({tone,label,value,title,text,href,action,art,extra}) {
+  return el('article',{class:'alert-card tone-' + tone},
+    div('alert-body',div('alert-copy',el('p',{class:'alert-label'},label),
+      el('h2',{},el('span',{class:'alert-value'},value),' ' + title),el('p',{class:'alert-text'},text),extra),art),
+    el('a',{class:'alert-footer',href},action,icon('arrow')));
+}
+
+function rosterCard(account) {
+  const target = account.data.roster_target;
+  const count = Object.values(account.roster).filter(seasons => seasons.includes(currentYear)).length;
+  const targetInput = input('target',target,{type:'number',min:1,max:500,inputmode:'numeric'});
+  const editor = form(data => send('save-roster-target',data,'Roster target saved.'),
+    field('Roster target',targetInput),submit('Save target'));
+  editor.className = 'target-form';
+  editor.hidden = true;
+  const toggle = button(target ? 'Edit target' : 'Set a roster target',() => {
+    editor.hidden = !editor.hidden;
+    toggle.setAttribute('aria-expanded',String(!editor.hidden));
+    if (!editor.hidden) targetInput.focus();
+  },{class:'text-button','aria-expanded':'false'});
+  const open = target - count;
+  return alertCard({tone:'info',label:`${currentYear} roster`,value:target ? `${count} of ${target}` : count,
+    title:target ? 'roster spots filled' : count === 1 ? 'athlete on your roster' : 'athletes on your roster',
+    text:!target ? 'Set a target to track how many spots are left.' : open > 0 ? `${plural(open,'spot')} still open.`
+      : open === 0 ? 'Your roster is full.' : `${plural(-open,'athlete')} over your target.`,
+    href:'#team',action:'View My Team',extra:[toggle,editor],
+    art:target ? progressRing(count,target,'filled') : div('alert-icon',icon('person'))});
+}
+
 function coachDashboard(account) {
   const program = account.data;
+  const applicants = account.submissions.length;
+  const [meets,review,accepted] = Object.keys(applicantFilters).map(key => filterApplicants(account,key).length);
+  const visits = account.visits_waiting ?? 0;
+  const symbol = name => div('alert-icon',icon(name));
+  const cards = [
+    alertCard({tone:meets ? 'met' : 'clear',label:'Your standards',value:plural(meets,'recruit'),
+      title:meets === 1 ? 'hits your standard' : 'hit your standard',
+      text:applicants ? `Out of ${plural(applicants,'applicant')}, using your event and academic standards.` : 'Applicants who qualify will appear here.',
+      href:'#submissions/meets-standards',action:'View matching recruits',
+      art:meets ? progressRing(meets,applicants,'of applicants') : symbol('check')}),
+    alertCard({tone:review ? 'action' : 'clear',label:'Applications',value:plural(review,'application'),title:'to review',
+      text:review ? 'New, or changed since you last set a status.' : 'You’re caught up on new and updated applications.',
+      href:'#submissions/needs-review',action:review ? 'Review applications' : 'View applications',art:symbol(review ? 'inbox' : 'check')}),
+    alertCard({tone:accepted ? 'action' : 'clear',label:'Offers',value:plural(accepted,'accepted offer'),title:'to add',
+      text:accepted ? 'These athletes said yes and aren’t on your roster yet.' : 'No accepted offers are waiting for a roster spot.',
+      href:'#submissions/accepted',action:accepted ? 'Add to your roster' : 'View accepted offers',art:symbol(accepted ? 'person' : 'check')}),
+    alertCard({tone:visits ? 'action' : 'clear',label:'Visits',value:plural(visits,'visit'),title:'to confirm',
+      text:visits ? 'Athletes proposed dates and are waiting for your reply.' : 'No visit requests are waiting for a reply.',
+      href:'#timeline/visits',action:visits ? 'Reply to requests' : 'View visits',art:symbol(visits ? 'calendar' : 'check')}),
+    rosterCard(account)
+  ];
   const category = standardsSelector(program);
   const contents = div('');
   function updateStandards() {
@@ -949,25 +1065,21 @@ function coachDashboard(account) {
   category.addEventListener('change',updateStandards);
   updateStandards();
   return [
-    heading('Hello, ' + program.name, ['Verified coach',program.level,program.conference,program.region].filter(Boolean).join(' · ')),
+    el('section',{class:'coach-deck'},
+      heading('Hello, ' + program.name, ['Verified coach',program.level,program.conference,program.region].filter(Boolean).join(' · ')),
+      div('alert-grid',cards)),
     div('standards card',
       div('section-title',el('h2',{},'Your declared standards'),link('Edit standards','#standards')),
       field('Competition category',category),
-      contents,
-      div('standards-track',el('span',{}),el('span',{}),el('span',{}))),
+      contents),
     div('quick-links',
-      link('Submissions · ' + account.submissions.length,'#submissions'),
+      link('Submissions · ' + applicants,'#submissions'),
       link('My Team · ' + Object.keys(account.roster).length,'#team'),
       link('Find athletes','#search'))
   ];
 }
 
 function fitGauge(key, label, score) {
-  const svg = (tag, attrs) => {
-    const element = document.createElementNS('http://www.w3.org/2000/svg',tag);
-    for (const [name,value] of Object.entries(attrs)) element.setAttribute(name,value);
-    return element;
-  };
   const arc = svg('svg',{class:'fit-arc',viewBox:'0 0 64 48','aria-hidden':'true'});
   arc.append(svg('path',{class:'fit-track',d:'M 11.2 44 A 24 24 0 1 1 52.8 44'}));
   if (score != null) {
@@ -989,13 +1101,17 @@ function sortByScore(items, key, breakTiesWithScoring = false) {
   });
 }
 
-function coachList(account, team) {
+function coachList(account, team, view) {
   const items = team ? account.submissions.filter(item => account.roster[item.id]) : account.submissions;
   const yearFor = item => Number(item.created.slice(0,4));
   const disciplines = [...new Set(items.flatMap(item => item.disciplines))].sort();
   const seasons = [...new Set([currentYear, ...(team ? Object.values(account.roster).flat() : items.map(yearFor))])]
     .sort((a,b) => b-a);
-  const year = select('season',seasons,team ? currentYear : seasons[0]);
+  // Cards count every season, so their lists open on every season too.
+  const year = select('season',team ? seasons : ['All seasons',...seasons],team ? currentYear : view ? 'All seasons' : seasons[0]);
+  const show = el('select',{name:'show'},el('option',{value:''},'All applicants'),
+    Object.entries(applicantFilters).map(([value,{label}]) => el('option',{value},label)));
+  show.value = view ?? '';
   const filter = select('discipline',['All disciplines',...disciplines]);
   const options = account.data.recruiting_scores;
   const academic = academicKey(account.data);
@@ -1005,10 +1121,12 @@ function coachList(account, team) {
   const sort = select('sort',team ? ['Name A–Z','Name Z–A'] :
     ['Most recent','Name A–Z',...Object.keys(scoreSorts)]);
   const list = el('ul',{class:'recruit-list'});
+  const count = el('p',{class:'list-count muted',role:'status'});
   function update() {
     const season = Number(year.value);
     const visible = items.filter(item =>
-      (team ? account.roster[item.id]?.includes(season) : yearFor(item) === season) &&
+      (team ? account.roster[item.id]?.includes(season) : year.value === 'All seasons' || yearFor(item) === season) &&
+      (team || !show.value || applicantFilters[show.value].test(item,account)) &&
       (filter.value === 'All disciplines' || item.disciplines.includes(filter.value)));
     if (sort.value.startsWith('Name')) {
       visible.sort((a,b) => a.name.localeCompare(b.name) * (sort.value === 'Name A–Z' ? 1 : -1));
@@ -1034,18 +1152,19 @@ function coachList(account, team) {
           }
         },{'aria-label':'Remove ' + item.name + ' from the roster'}) : null);
     }));
+    count.textContent = team ? plural(visible.length,'athlete') : plural(visible.length,'applicant');
     if (!visible.length) {
       list.append(el('li',{},emptyState(team ? 'No matching team members' : 'No matching submissions',team
         ? 'Change the season or filter, or open a submission to add an athlete to your team.'
         : 'Change the season or filter to see more applicants.')));
     }
   }
-  [year,filter,sort].forEach(control => control.addEventListener('change',update));
+  [year,show,filter,sort].forEach(control => control.addEventListener('change',update));
   update();
   return [
     div('list-header',heading(team ? 'My Team' : 'My Applicants',team ? account.data.name : null),
-      div('list-controls',field('Season',year),field('Filter',filter),field('Sort',sort))),
-    list
+      div('list-controls',field('Season',year),team ? null : field('Show',show),field('Filter',filter),field('Sort',sort))),
+    count,list
   ];
 }
 
@@ -1056,7 +1175,7 @@ function submissions(account) {
     !item.coach_verified ? el('p',{class:'muted'},'This program is awaiting coach verification.') : null,
     state.full_application_sharing && !item.full_profile ? el('p',{class:'muted'},'This application uses your earlier sharing settings.') : null,
     item.season == null ? null : el('p',{},(item.accepted_season == null ? 'Expected team season · ' : 'Team season · ') + fallSeason(item.season)),
-    div('section actions',
+    div('section actions',link('Timeline','#timeline/' + item.id),
       state.full_application_sharing && !item.full_profile && item.coach_verified
         ? button('Share full profile',() => confirmApplication(item,true)) : null,
       item.coach_verified && item.review === 'Offered' && item.accepted_season == null ? (item.season != null
@@ -1082,7 +1201,7 @@ function render() {
   updateBrand();
   themeToggle.hidden = Boolean(account);
   if (!account || verification) {
-    app.classList.remove('has-hero');
+    app.classList.remove('has-hero','has-deck','is-finder');
     navigation.replaceChildren(link('About','#about'),
       link('Get help','#support',{'aria-current':hash === '#support' ? 'page' : null}),
       link('Sign up / Sign in','#signin',{class:'primary'}));
@@ -1101,21 +1220,27 @@ function render() {
   const route = coach && hash.match(/^#athlete\/(search|submissions|team)\/(\d+)$/);
   const programRoute = athlete && hash.match(/^#program\/(\d+)$/);
   const pages = coach
-    ? {dashboard:'Dashboard',submissions:'Submissions',team:'My Team',search:'Athlete search',standards:'Standards','edit-program':'Edit program page',support:'Support'}
-    : athlete ? {profile:'Profile',programs:'Programs',submissions:'Submissions',support:'Support'}
+    ? {dashboard:'Dashboard',submissions:'Submissions',team:'My Team',timeline:'Timeline',search:'Athlete search',standards:'Standards','edit-program':'Edit program page',support:'Support'}
+    : athlete ? {profile:'Profile',programs:'Programs',submissions:'Submissions',find:'Find your program',results:'Results',timeline:'Timeline',support:'Support'}
     : admin ? {'admin-codes':'Coach verification','admin-issues':'Technical issues'}
     : {verify:'Verify coach account','coach-request':'Request a code',support:'Support'};
-  const requested = route ? route[1] : programRoute ? 'programs' : hash.slice(1);
+  const [section,...rest] = hash.slice(1).split('/');
+  const view = {submissions:key => coach && Object.hasOwn(applicantFilters,key),
+    timeline:key => /^\d+$/.test(key) || (coach && key === 'visits')}[section]?.(rest.join('/')) ? rest[0] : null;
+  const requested = route ? route[1] : programRoute ? 'programs' : view || !rest.length ? section : '';
   const page = Object.hasOwn(pages,requested) ? requested : Object.keys(pages)[0];
-  const navLink = ([key,title]) => link(title,'#' + key,{'aria-current':page === key ? 'page' : null});
+  const waiting = account.visits_waiting ? el('span',{class:'nav-count'},account.visits_waiting,
+    el('span',{class:'visually-hidden'},account.visits_waiting === 1 ? ' visit to confirm' : ' visits to confirm')) : null;
+  const navLink = ([key,title], cls) => link([title,key === 'timeline' && waiting ? waiting.cloneNode(true) : null].filter(Boolean),
+    '#' + key,{class:cls,'aria-current':page === key ? 'page' : null});
   const entries = Object.entries(pages);
   const mainCount = coach || athlete ? 3 : admin ? entries.length : 1;
-  const mainLinks = entries.slice(0,mainCount);
-  navigation.replaceChildren(...mainLinks.map(navLink),
+  const wideCount = coach ? 4 : athlete ? 6 : mainCount;
+  navigation.replaceChildren(...entries.slice(0,wideCount).map((entry,index) => navLink(entry,index < mainCount ? null : 'nav-wide')),
     el('details',{class:'account-menu'},
       el('summary',{'aria-label':'Account menu'},el('span',{class:'avatar','aria-hidden':'true'},account.data.name.trim()[0]?.toUpperCase() || '•')),
       div('account-dropdown',el('strong',{},account.data.name),
-        entries.slice(mainCount).map(navLink),
+        entries.slice(mainCount).map((entry,index) => navLink(entry,mainCount + index < wideCount ? 'nav-narrow' : null)),
         el('div',{class:'theme-options',role:'group','aria-label':'Appearance'},
           [['light','Light mode'],['dark','Dark mode']].map(([value,label]) =>
             el('button',{type:'button','data-theme-choice':value,
@@ -1124,22 +1249,27 @@ function render() {
   const content = {
     dashboard:() => coachDashboard(account),
     'edit-program':() => [heading('Edit program page'),programPageEditor(account.data)],
-    standards:() => [heading('Standards'),recruitingScoreSettings(account.data),coachStandards(account.data)],
-    submissions:() => coach ? coachList(account,false) : [heading('Submissions'),submissions(account)],
+    standards:() => [heading('Standards'),recruitingScoreSettings(account.data),coachStandards(account.data),standardsSharing(account.data)],
+    submissions:() => coach ? coachList(account,false,view) : [heading('Submissions'),submissions(account)],
     team:() => coachList(account,true),
     search:() => [heading('Athlete search'),directory(account,true)],
     profile:() => [athleteHero(account),athleteProfile(account)],
-    programs:() => [heading('Programs'),directory(account,false)],
+    programs:() => [div('list-header',heading('Programs'),link('Find your program','#find',{class:'primary'})),directory(account,false)],
+    timeline:() => timelinePage(account,view),
+    results:() => resultsPage(account),
+    find:() => finderPage(account),
     verify:() => verifyCoachPage(account),
     'coach-request':() => coachRequestPage(account),
     support:() => supportPage(account),
     'admin-codes':() => administratorCodes(account),
     'admin-issues':() => administratorIssues(account),
   };
-  const view = route ? coachProfile(account,route[1],Number(route[2]))
+  const contents = route ? coachProfile(account,route[1],Number(route[2]))
     : programRoute ? collegeProfile(account,Number(programRoute[1])) : content[page]();
   app.classList.toggle('has-hero',athlete && page === 'profile');
-  app.replaceChildren(...[view].flat(3).filter(element => element != null));
+  app.classList.toggle('has-deck',coach && page === 'dashboard');
+  app.classList.toggle('is-finder',athlete && page === 'find');
+  app.replaceChildren(...[contents].flat(3).filter(element => element != null));
 }
 function refresh() {
   load().catch(error => {
@@ -1155,7 +1285,7 @@ function refresh() {
 window.addEventListener('hashchange',() => {
   say('');
   const hash = location.hash;
-  const submissionsView = hash === '#submissions' || /^#athlete\/(submissions|team)\//.test(hash);
+  const submissionsView = hash === '' || /^#(dashboard|submissions|team|athlete\/(submissions|team)\/)/.test(hash);
   if (!state || state.account?.role === 'administrator' || hash === '#support'
       || (state.account?.role === 'coach' && submissionsView)) refresh();
   else render();

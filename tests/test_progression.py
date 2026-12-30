@@ -41,7 +41,7 @@ class SummaryTest(unittest.TestCase):
 
     def test_declines_and_short_histories_are_plain(self):
         worse, = build(result('2026-03-01', 22.5), result('2026-05-01', 23.5))
-        self.assertEqual(worse['summary']['headline'], 'No improvement on the 22.50s opener in the 200m this season')
+        self.assertEqual(worse['summary']['headline'], 'No improvement on the 22.50 s opener in the 200m this season')
         self.assertIn({'kind': 'down', 'text': 'Biggest change: 4.4% slower on May 1, 2026.'}, worse['summary']['details'])
         single, = build(result('2026-03-01', 22.5))
         self.assertEqual(single['summary']['headline'], 'Not enough results for a trend')
@@ -59,6 +59,14 @@ class SummaryTest(unittest.TestCase):
                         seasonal_marks={'outdoor': {'400m': 95}})
         self.assertEqual([point['notable'] for point in series['points']], [False, True, False])
         self.assertIn('The listed PR of 1:35.00 has no dated result.', [item['text'] for item in series['summary']['details']])
+
+    def test_only_the_best_result_that_beats_the_listed_pr_is_offered(self):
+        results = [{**item, 'id': number} for number, item in enumerate((
+            result('2026-03-01', 22.5), result('2026-04-01', 22.3), result('2026-05-01', 22.4)))]
+        self.assertEqual(progression.new_prs(results, {}), {1})
+        self.assertEqual(progression.new_prs(results, {'marks': {'200m': 22.35}}), {1})
+        self.assertEqual(progression.new_prs(results, {'marks': {'200m': 22.3}}), set())
+        self.assertEqual(progression.new_prs(results, {'seasonal_marks': {'outdoor': {'200m': 22.2}}}), set())
 
     def test_marks_near_a_minute_round_cleanly(self):
         self.assertEqual(progression.format_mark('400m', 59.996), '1:00.00')
