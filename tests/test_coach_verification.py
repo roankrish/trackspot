@@ -67,7 +67,7 @@ class TrackerTestCase(unittest.TestCase):
         connection = LocalConnection(request)
         QuietHandler(connection, ('127.0.0.1', 0), None)
         headers, payload = bytes(connection.response).split(b'\r\n\r\n', 1)
-        result = payload if b'Content-Type: image/png' in headers else json.loads(payload)
+        result = payload if b'Content-Type: image/' in headers else json.loads(payload)
         code = int(headers.split(b' ', 2)[1])
         if status is not None:
             self.assertEqual(code, status, result)

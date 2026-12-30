@@ -21,6 +21,7 @@ import athlete_signup
 import championships
 import headshots
 import password_reset
+import photos
 from scoring import (
     CATEGORIES, DISCIPLINES, EVENTS, LEVELS, TRACK_SEASONS, academic_index, best_marks, disciplines, mark, number,
     program_fit, program_for_category, standards_by_category,
@@ -98,6 +99,10 @@ def initialize():
         CREATE TABLE IF NOT EXISTS athlete_headshots (
           athlete INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           image BLOB NOT NULL, public_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS athlete_action_photos (
+          athlete INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          image BLOB NOT NULL, public_id TEXT UNIQUE NOT NULL
         );
         """)
         password_reset.initialize(db)
@@ -351,6 +356,10 @@ def headshot_url(public_id):
     return '/api/headshot/' + public_id if public_id else None
 
 
+def action_photo_url(public_id):
+    return '/api/action-photo/' + public_id if public_id else None
+
+
 def project(profile, allowed, photo_id, *, academic_display):
     details = {key: profile.get(key) for key in ('marks', 'gpa', 'sat', 'act', 'contact', 'height_inches') if key in allowed}
     if 'marks' in allowed and profile.get('seasonal_marks'):
@@ -413,6 +422,8 @@ def dashboard(db, user):
         data.pop('expected_season', None)
         photo = db.execute('SELECT public_id FROM athlete_headshots WHERE athlete = ?', (user['id'],)).fetchone()
         result['headshot_url'] = headshot_url(photo['public_id']) if photo else None
+        action = db.execute('SELECT public_id FROM athlete_action_photos WHERE athlete = ?', (user['id'],)).fetchone()
+        result['action_photo_url'] = action_photo_url(action['public_id']) if action else None
         programs = db.execute("SELECT id, data FROM users WHERE role = 'coach' "
                               'AND coach_verified_at IS NOT NULL ORDER BY id')
         result['programs'] = []
@@ -520,12 +531,15 @@ class Handler(BaseHTTPRequestHandler):
                              'levels': LEVELS, 'categories': CATEGORIES,
                              'support_statuses': SUPPORT_STATUSES,
                              'headshot_size': headshots.SIZE,
+                             'action_photo': {'edge': photos.MAX_EDGE, 'min_edge': photos.MIN_EDGE, 'bytes': photos.MAX_BYTES},
                              'athlete_signup': True,
                              'full_application_sharing': True,
                              'demo': DEMO,
                              'account': account})
         elif match := re.fullmatch(r'/api/headshot/([A-Za-z0-9_-]{32})', self.path):
             self.serve_headshot(match[1])
+        elif match := re.fullmatch(r'/api/action-photo/([A-Za-z0-9_-]{32})', self.path):
+            self.serve_action_photo(match[1])
         else:
             self.reply(404, {'error': 'Page unavailable.'})
 
@@ -537,6 +551,14 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(404, {'error': 'Headshot unavailable.'})
 
+    def serve_action_photo(self, public_id):
+        with closing(connect()) as db:
+            row = db.execute('SELECT image FROM athlete_action_photos WHERE public_id = ?', (public_id,)).fetchone()
+        if row:
+            self.reply(200, row['image'], 'image/jpeg')
+        else:
+            self.reply(404, {'error': 'Photo unavailable.'})
+
     def do_POST(self):
         if (self.headers.get_content_type() != 'application/json'
                 or self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
@@ -544,7 +566,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get('Content-Length', 0))
-            maximum = 32768 + (headshots.ENCODED_BYTES if self.path == '/api/save' else 0)
+            maximum = 32768 + (headshots.ENCODED_BYTES + photos.ENCODED_BYTES if self.path == '/api/save' else 0)
             if not 0 < length <= maximum:
                 raise ValueError('Invalid request size.')
             data = json.loads(self.rfile.read(length))
@@ -710,6 +732,15 @@ class Handler(BaseHTTPRequestHandler):
                     changed = changed or bool(updated.rowcount)
             if changed:
                 db.execute('UPDATE submissions SET needs_review = 1 WHERE athlete = ?', (uid,))
+            # Coaches don't see the action photo, so changing it doesn't ask them to review again.
+            if 'action_photo' in data:
+                if data['action_photo'] is None:
+                    db.execute('DELETE FROM athlete_action_photos WHERE athlete = ?', (uid,))
+                else:
+                    db.execute('INSERT INTO athlete_action_photos (athlete, image, public_id) VALUES (?, ?, ?) '
+                               'ON CONFLICT (athlete) DO UPDATE SET image = excluded.image, public_id = excluded.public_id '
+                               'WHERE image <> excluded.image',
+                               (uid, photos.clean(data['action_photo']), secrets.token_urlsafe(24)))
         elif action in ('submit', 'confirm-application-sharing') and role == 'athlete':
             if data.get('confirm_full_profile') is not True:
                 raise ValueError('Confirm full-profile sharing first.')

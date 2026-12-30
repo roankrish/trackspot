@@ -418,31 +418,141 @@ function headshotImage(src, alt) {
   return el('img',{class:'profile-headshot',src,alt,width:104,height:104});
 }
 
-async function renderHeadshot(file, canvas) {
+async function openPhoto(file) {
   if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
     throw new Error('Choose a JPG, PNG, or WebP image up to 10 MB.');
   }
-  let photo;
   try {
-    photo = await createImageBitmap(file);
+    return await createImageBitmap(file);
   } catch {
     throw new Error('This image could not be opened. Try another photo.');
   }
-  const size = canvas.width;
-  const crop = Math.min(photo.width,photo.height);
-  const context = canvas.getContext('2d');
-  try {
-    context.clearRect(0,0,size,size);
-    context.drawImage(photo,(photo.width-crop)/2,(photo.height-crop)/2,crop,crop,0,0,size,size);
-  } finally {
-    photo.close();
-  }
-  const pixels = context.getImageData(0,0,size,size).data;
+}
+
+function encodeBytes(source) {
   let bytes = '';
-  for (let offset = 0; offset < pixels.length; offset += 8192) {
-    bytes += String.fromCharCode(...pixels.subarray(offset,offset+8192));
+  for (let offset = 0; offset < source.length; offset += 8192) {
+    bytes += String.fromCharCode(...source.subarray(offset,offset+8192));
   }
   return btoa(bytes);
+}
+
+async function renderHeadshot(file) {
+  const size = state.headshot_size;
+  const canvas = el('canvas',{class:'profile-headshot',width:size,height:size,role:'img','aria-label':'Headshot preview'});
+  const photo = await openPhoto(file);
+  const crop = Math.min(photo.width,photo.height);
+  const context = canvas.getContext('2d');
+  context.drawImage(photo,(photo.width-crop)/2,(photo.height-crop)/2,crop,crop,0,0,size,size);
+  photo.close();
+  return {canvas,data:encodeBytes(context.getImageData(0,0,size,size).data)};
+}
+
+async function renderActionPhoto(file) {
+  const {edge,min_edge,bytes} = state.action_photo;
+  const photo = await openPhoto(file);
+  const scale = Math.min(1,edge / Math.max(photo.width,photo.height));
+  const width = Math.round(photo.width*scale), height = Math.round(photo.height*scale);
+  if (Math.max(photo.width,photo.height) < 800 || Math.min(width,height) < min_edge) {
+    photo.close();
+    throw new Error('Choose a larger photo, at least 800 pixels on its longest side.');
+  }
+  const canvas = el('canvas',{class:'action-photo-preview',width,height,role:'img','aria-label':'Action photo preview'});
+  const context = canvas.getContext('2d');
+  // JPEG has no transparency, so transparent areas become dark like the header.
+  context.fillStyle = '#0b1d2a';
+  context.fillRect(0,0,width,height);
+  context.drawImage(photo,0,0,width,height);
+  photo.close();
+  for (const quality of [.86,.72,.55]) {
+    const blob = await new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',quality));
+    if (blob && blob.size <= bytes) return {canvas,data:encodeBytes(new Uint8Array(await blob.arrayBuffer()))};
+  }
+  throw new Error('This photo is too detailed to save. Try another photo.');
+}
+
+// Returns undefined from value() until the athlete changes the photo, and null once they remove it.
+function photoPicker({label,hint,saved,savedImage,openLabel,render:draw}) {
+  const file = el('input',{type:'file',accept:'image/jpeg,image/png,image/webp'});
+  const preview = div('headshot-preview',saved ? [savedImage,
+    link(openLabel,saved,{target:'_blank',rel:'noopener noreferrer'})] : null);
+  let data, processing = false;
+  const remove = button('Remove ' + label.toLowerCase(),() => {
+    data = null;
+    file.value = '';
+    preview.replaceChildren();
+    remove.hidden = true;
+    file.focus();
+  },{hidden:!saved});
+  file.addEventListener('change',async () => {
+    if (!file.files[0]) return;
+    say('');
+    processing = true;
+    remove.disabled = file.disabled = true;
+    try {
+      const result = await draw(file.files[0]);
+      data = result.data;
+      preview.replaceChildren(result.canvas);
+      remove.hidden = false;
+    } catch (error) {
+      file.value = '';
+      say(error.message,true);
+    } finally {
+      processing = false;
+      remove.disabled = file.disabled = false;
+    }
+  });
+  return {
+    element:div('headshot-picker',preview,field(label,file),el('small',{},hint),remove),
+    value() {
+      if (processing) throw new Error(`Wait for the ${label.toLowerCase()} preview to load.`);
+      return data;
+    }
+  };
+}
+
+// The best mark per event, starting with the athlete's main event group.
+function topMarks(marks) {
+  const best = new Map();
+  for (const mark of marks) {
+    const current = best.get(mark.event);
+    const better = !current || (state.events[mark.event] === 'seconds' ? mark.value < current.value : mark.value > current.value);
+    if (better) best.set(mark.event,mark);
+  }
+  const groups = {};
+  for (const event of best.keys()) (groups[eventDiscipline(event)] ??= []).push(event);
+  const ranked = Object.keys(groups).sort((a,b) => groups[b].length - groups[a].length);
+  return {groups:ranked,marks:ranked.flatMap(group => groups[group].map(event => best.get(event)))};
+}
+
+function athleteHero(account) {
+  const d = account.data;
+  const {groups,marks} = topMarks(profileMarks(d));
+  const facts = marks.slice(0,3).map(({event,value,season}) =>
+    [displayMark(event,value),event + ' PR' + (trackSeasons[season] ? ', ' + trackSeasons[season].toLowerCase() : '')]);
+  if (d.graduation_year != null) facts.push([d.graduation_year,'Graduation year']);
+  if (d.gpa != null) facts.push([formatGpa(d.gpa),'GPA']);
+  const fallback = '/track-hero.jpg';
+  const image = el('img',{class:'hero-photo',src:account.action_photo_url ?? fallback,alt:'',onerror:() => {
+    if (!image.src.endsWith(fallback)) image.src = fallback;
+  }});
+  const name = el('h1',{},d.name);
+  // The stylesheet sizes the name from its longest word so it stays inside the panel.
+  name.style.setProperty('--longest-word',Math.max(4,...d.name.split(/[\s-]+/).map(word => word.length)));
+  if (d.name.length > 26) name.className = 'is-long';
+  return el('section',{class:'hero','aria-label':'Your athlete profile'},image,
+    div('hero-copy',
+      el('p',{class:'hero-label'},groups.slice(0,2).join(' · ') || 'Athlete'),
+      name,
+      el('p',{class:'hero-detail'},[d.category + '’s track and field','Targeting ' + d.level].join(' · ')),
+      button('Edit profile',() => {
+        const first = document.querySelector('#profile-form [name=name]');
+        first.focus({preventScroll:true});
+        document.querySelector('#profile-form').scrollIntoView();
+      },{class:'primary'})),
+    facts.length ? el('dl',{class:'hero-facts'},facts.map(([value,label]) =>
+      div('',el('dt',{},label),el('dd',{},value))))
+      : el('p',{class:'hero-facts hero-hint'},'Add your PRs, graduation year, and GPA to fill in this header.'));
 }
 
 function athleteProfile(account) {
@@ -458,57 +568,30 @@ function athleteProfile(account) {
   };
   graduationYear.addEventListener('input',updateSeasonPreview);
   updateSeasonPreview();
-  const photo = el('input',{type:'file',accept:'image/jpeg,image/png,image/webp'});
-  const preview = div('headshot-preview',account.headshot_url ? [
-    headshotImage(account.headshot_url,'Your saved headshot'),
-    link('Open public headshot',account.headshot_url,{target:'_blank',rel:'noopener noreferrer'})
-  ] : null);
-  let headshot, processing = false;
-  const remove = button('Remove headshot',() => {
-    headshot = null;
-    photo.value = '';
-    preview.replaceChildren();
-    remove.hidden = true;
-  },{hidden:!account.headshot_url});
-  photo.addEventListener('change',async () => {
-    const file = photo.files[0];
-    if (!file) return;
-    say('');
-    processing = true;
-    remove.disabled = photo.disabled = true;
-    try {
-      const canvas = el('canvas',{class:'profile-headshot',width:state.headshot_size,height:state.headshot_size,
-        role:'img','aria-label':'Headshot preview'});
-      headshot = await renderHeadshot(file,canvas);
-      preview.replaceChildren(canvas);
-      remove.hidden = false;
-    } catch (error) {
-      photo.value = '';
-      say(error.message,true);
-    } finally {
-      processing = false;
-      remove.disabled = photo.disabled = false;
-    }
-  });
+  const headshot = photoPicker({label:'Headshot',saved:account.headshot_url,openLabel:'Open public headshot',
+    savedImage:account.headshot_url && headshotImage(account.headshot_url,'Your saved headshot'),render:renderHeadshot,
+    hint:'Anyone with the link can view your saved headshot. JPG, PNG, or WebP up to 10 MB.'});
+  const actionPhoto = photoPicker({label:'Action photo',saved:account.action_photo_url,openLabel:'Open public action photo',
+    savedImage:account.action_photo_url && el('img',{class:'action-photo-preview',src:account.action_photo_url,alt:'Your saved action photo'}),
+    render:renderActionPhoto,
+    hint:'Fills the header of your profile. Wide photos with you on the right work best. Anyone with the link can view it. JPG, PNG, or WebP up to 10 MB.'});
   const save = ({height_feet,height_remainder,...data},target) => {
-    if (processing) throw new Error('Wait for the headshot preview to load.');
     if (!height_feet && height_remainder) throw new Error('Enter the feet for your height.');
     return send('save',{
-      ...data, headshot, height_inches:height_feet ? Number(height_feet)*12 + Number(height_remainder) : null,
+      ...data, headshot:headshot.value(), action_photo:actionPhoto.value(), height_inches:height_feet ? Number(height_feet)*12 + Number(height_remainder) : null,
       ...eventValues(target,true), discover:target.discover.checked,
       search_visible:new FormData(target).getAll('search_visible')
     },'Profile saved.');
   };
-  return div('card',
-    el('h2',{},'Athlete profile'),
+  return el('section',{class:'card',id:'profile-form'},
+    el('h2',{},'Edit profile'),
     form(save,
     div('fields',field('Display name',input('name',d.name,{required:true,maxlength:80})),
       field('Competition category',select('category',state.categories,d.category)),
       field('Target division',select('level',state.levels,d.level))),
     eventEditor('Personal records (PRs)',d.marks,d.seasonal_marks ?? {}),
-    el('fieldset',{},el('legend',{},'Headshot and height (optional)'),
-      div('fields',div('headshot-picker',preview,field('Headshot',photo),
-        el('small',{},'Anyone with the link can view your saved headshot. JPG, PNG, or WebP up to 10 MB.'),remove),
+    el('fieldset',{},el('legend',{},'Photos and height (optional)'),
+      div('fields',state.action_photo ? actionPhoto.element : null,headshot.element,
         div('fields height-fields',
           field('Height (feet)',input('height_feet',height == null ? '' : Math.floor(height/12),{type:'number',min:2,max:9})),
           field('Height (inches)',input('height_remainder',height == null ? '' : height%12,{type:'number',min:0,max:11}))))),
@@ -999,6 +1082,7 @@ function render() {
   updateBrand();
   themeToggle.hidden = Boolean(account);
   if (!account || verification) {
+    app.classList.remove('has-hero');
     navigation.replaceChildren(link('About','#about'),
       link('Get help','#support',{'aria-current':hash === '#support' ? 'page' : null}),
       link('Sign up / Sign in','#signin',{class:'primary'}));
@@ -1044,7 +1128,7 @@ function render() {
     submissions:() => coach ? coachList(account,false) : [heading('Submissions'),submissions(account)],
     team:() => coachList(account,true),
     search:() => [heading('Athlete search'),directory(account,true)],
-    profile:() => [heading(account.data.name,'Athlete dashboard'),athleteProfile(account)],
+    profile:() => [athleteHero(account),athleteProfile(account)],
     programs:() => [heading('Programs'),directory(account,false)],
     verify:() => verifyCoachPage(account),
     'coach-request':() => coachRequestPage(account),
@@ -1054,6 +1138,7 @@ function render() {
   };
   const view = route ? coachProfile(account,route[1],Number(route[2]))
     : programRoute ? collegeProfile(account,Number(programRoute[1])) : content[page]();
+  app.classList.toggle('has-hero',athlete && page === 'profile');
   app.replaceChildren(...[view].flat(3).filter(element => element != null));
 }
 function refresh() {

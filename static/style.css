@@ -435,6 +435,53 @@ textarea { resize: vertical; }
   .row:not(.track-event-row) button { grid-column: 1 / -1; justify-self: start; }
 }
 
+/* Athlete profile header. The gradients keep white text readable over any photo. */
+main.has-hero { width: min(1480px,calc(100% - 1rem)); padding-top: var(--space-2); }
+.has-hero > :not(.hero) { width: min(var(--page-width),100% - 1rem); margin-inline: auto; scroll-margin-top: 6rem; }
+.hero {
+  --hero-pad: clamp(1.25rem,5.6vw,4rem);
+  --accent: #75d9ca; --on-accent: #082b2a; --accent-ink: #fff;
+  position: relative; isolation: isolate; overflow: clip; display: grid; grid-template-rows: 1fr auto;
+  min-height: clamp(34rem,calc(100svh - 6.25rem),50rem); margin-bottom: var(--space-6);
+  padding: var(--hero-pad); padding-bottom: clamp(1.1rem,2.6vw,2rem);
+  border-radius: var(--radius-md); background: #0b1d2a; color: #fff;
+}
+.hero::after {
+  content: ''; position: absolute; inset: 0; z-index: -1;
+  background:
+    linear-gradient(to top,#050c12e0 0,#050c12c4 6rem,#050c1294 10rem,#050c124d 14rem,#050c121a 18rem,#050c1200 22rem),
+    linear-gradient(to right,#050c12e0 0,#050c12d1 30%,#050c12b8 48%,#050c1280 63%,#050c1240 78%,#050c1212 91%,#050c1200 100%);
+}
+.hero-photo { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; object-position: 60% 35%; }
+.hero-copy { align-self: center; container-type: inline-size; width: 64%; padding-block: var(--space-5); }
+.hero-label { margin-bottom: var(--space-4); font-size: var(--text-sm); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.hero h1 { margin-bottom: var(--space-4);
+  /* The second value fits the longest word on one line. app.js sets --longest-word. */
+  font-size: min(clamp(3.4rem,12vw,9rem),100cqi / (var(--longest-word) * .84));
+  line-height: .94; text-transform: uppercase; text-wrap: wrap;
+}
+.hero h1.is-long { font-size: min(clamp(1.9rem,5.4vw,4.4rem),100cqi / (var(--longest-word) * .8)); line-height: 1; }
+.hero-detail { margin-bottom: var(--space-5); font-size: var(--text-lg); }
+.hero .primary { min-height: 3.25rem; padding-inline: 1.35rem; }
+.hero .primary:hover { background: #a2ebdf; color: var(--on-accent); }
+.hero-facts { display: flex; flex-wrap: wrap; gap: var(--space-3) clamp(1.25rem,4vw,3rem); margin: 0; }
+.hero-facts > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.hero-facts dt { color: #d5e0e7; font-size: var(--text-sm); }
+.hero-facts dd { margin: 0; font-size: 1.1rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) {
+  .hero { min-height: clamp(31rem,calc(100svh - 5.5rem),44rem); }
+  .hero-photo { object-position: 60% 25%; }
+  .hero-copy { align-self: end; width: 100%; }
+  .hero::after { background: linear-gradient(to top,#050c12eb 0,#050c12c4 65%,#050c1299 82%,#050c1226 100%); }
+  .hero-facts { display: grid; grid-template-columns: repeat(2,auto); justify-content: start; gap: var(--space-3) var(--space-5); }
+  /* Five facts split into three PRs, then year and GPA. */
+  .hero-facts:has(> :nth-child(5)) { grid-template-columns: repeat(3,auto); }
+  .hero-facts dt { font-size: var(--text-xs); }
+  .hero-detail { font-size: var(--text-md); text-wrap: balance; }
+  .hero-hint { display: block; }
+}
+.action-photo-preview { display: block; width: min(100%,15rem); height: auto; max-height: 12rem; object-fit: cover; border-radius: var(--radius-md); background: var(--input); }
+
 /* Loading, empty, and error states shared by every page. */
 .state-card { display: grid; justify-items: start; gap: var(--space-2); }
 .state-card > * { margin: 0; }

@@ -36,3 +36,30 @@ Edit standards sat too close to the field below it. Both were fixed.
 Checks: no console errors, horizontal overflow (also tested at 320px), or text contrast failures on solid backgrounds.
 Text over gradients and photos is not covered by the automatic contrast check.
 Known limit: the signed-out phone header still uses two rows, as it did before.
+
+## Phase 2: Athlete profile header
+
+Reference: `01_athlete_profile_hero_superpower.jpg`
+
+| Pass | Layout | Hierarchy | Spacing | Detail | Fit |
+|---|---|---|---|---|---|
+| 1 | 4 | 3 | 4 | 4 | 4 |
+| 2 | 4 | 4 | 4 | 4 | 5 |
+| 3, independent reviewer | 4.5 | 4 | 4.5 | 4 | not scored |
+| 4 | 5 | 5 | 5 | 4 | 5 |
+
+- **Pass 1:** the phone rules were overridden, so a name split mid-word. The headline filled about a third of the panel,
+  against nearly two thirds in the reference. Fact labels wrapped unevenly. Changed: names are sized from their longest
+  word, and the phone layout has its own gradient and facts grid.
+- **Pass 2:** the headline was still small, and "200m outdoor / PR" broke badly on phones. Changed: larger headline and
+  "200m PR, outdoor".
+- **Pass 3:** visible gradient seams over bright photos, GPA alone on a second row on phones, a headline taller than the
+  reference, and facts slightly too heavy. All four were changed.
+- **Pass 4:** no new meaningful gap found. The reviewer has not scored this version again.
+
+Checks: lowest measured text contrast is 6.17 to 1 over white, busy, and default photos at 850, 1440, 390, and 320px. No
+clipped or split names, including a 52-character name.
+
+Remaining, low priority: a faint hairline at the top corner over a pure white photo (one attempt did not remove it), very
+long names lose impact, and the phone navigation is tight beside the account menu.
+Not verified: a real action photo. Tests used generated images.
