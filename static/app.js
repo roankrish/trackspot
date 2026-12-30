@@ -33,6 +33,15 @@ const link = (text, href, attrs = {}) => el('a',{href,...attrs},text);
 const field = (label, control) => el('label',{},label,
   control.tagName === 'SELECT' ? el('span',{class:'select-control'},control) : control);
 const input = (name, value = '', attrs = {}) => el('input',{name,value,...attrs});
+// Shared states. Every page uses these for missing, pending, and failed content.
+const emptyState = (title, detail, action) => div('card state-card',
+  el('span',{class:'state-icon','aria-hidden':'true'},'–'),el('h2',{},title),
+  detail ? el('p',{class:'muted'},detail) : null,action ? div('actions',action) : null);
+const errorState = (title, detail, retry) => el('div',{class:'card state-card is-error',role:'alert'},
+  el('span',{class:'state-icon','aria-hidden':'true'},'!'),el('h2',{},title),el('p',{},detail),
+  retry ? div('actions',button('Try again',retry,{class:'primary'})) : null);
+const loadingState = (label = 'Loading…') => el('div',{class:'loading-state',role:'status'},
+  el('span',{class:'visually-hidden'},label),div('loading-bar'),div('loading-bar'),div('loading-bar'));
 function select(name, options, value) {
   const control = el('select',{name}, options.map(choice => el('option',{value:choice}, choice)));
   if (value != null) control.value = value;
@@ -571,10 +580,14 @@ function coachStandards(d) {
     field('Competition category',category),
     editor,submit('Save standards')));
 }
-const badge = (text, discipline) => el('span',{
-  class:'tag ' + (text === 'Not currently viable' ? 'low' : text === 'Meets standards' ? 'good' : ''),
-  'data-discipline':discipline
-},text);
+// Status tags carry an icon as well as a color.
+const statusTags = {'Meets standards':['good','✓'],'Not currently viable':['low','✕'],'Needs review':['action','!'],
+  'Offered':['action','!'],'Offer accepted':['good','✓']};
+function badge(text, discipline) {
+  const [style,icon] = statusTags[text] ?? [];
+  return el('span',{class:'tag' + (style ? ' ' + style : ''),'data-discipline':discipline},
+    icon ? el('span',{'aria-hidden':'true'},icon) : null,text);
+}
 const disciplineBadge = discipline => badge(discipline, discipline);
 const eventDiscipline = event => Object.keys(state.disciplines).find(
   discipline => state.disciplines[discipline].includes(event));
@@ -817,7 +830,8 @@ function directory(account, coach) {
         item.location ? el('p',{class:'muted'},item.location) : null,
         div('section',submitToProgram(account,item)));
     }));
-    if (!items.length) results.append(el('p',{class:'muted'},'No matching results.'));
+    if (!items.length) results.append(emptyState(term ? 'No matching results' : coach ? 'No athletes listed yet' : 'No programs yet',
+      term ? 'Try a shorter or different search.' : coach ? 'Athletes who opt in to coach search will appear here.' : 'Programs appear here once their coaches are verified.'));
   }
   query.addEventListener('input',update);
   update();
@@ -938,9 +952,9 @@ function coachList(account, team) {
         },{'aria-label':'Remove ' + item.name + ' from the roster'}) : null);
     }));
     if (!visible.length) {
-      list.append(el('li',{class:'card muted'},team
-        ? 'No matching team members. Open a submission to add an athlete to your team.'
-        : 'No matching submissions.'));
+      list.append(el('li',{},emptyState(team ? 'No matching team members' : 'No matching submissions',team
+        ? 'Change the season or filter, or open a submission to add an athlete to your team.'
+        : 'Change the season or filter to see more applicants.')));
     }
   }
   [year,filter,sort].forEach(control => control.addEventListener('change',update));
@@ -953,7 +967,7 @@ function coachList(account, team) {
 }
 
 function submissions(account) {
-  if (!account.submissions.length) return div('card',el('p',{},'No submissions yet.'));
+  if (!account.submissions.length) return emptyState('No submissions yet','Apply to a program and its review status will appear here.',link('Browse programs','#programs',{class:'primary'}));
   return account.submissions.map(item => div('card',el('h3',{},item.name),
     badge(item.level),badge(item.accepted_season != null ? 'Offer accepted' : item.review),
     !item.coach_verified ? el('p',{class:'muted'},'This program is awaiting coach verification.') : null,
@@ -979,6 +993,7 @@ function updateBrand() {
 function render() {
   app.setAttribute('aria-busy','false');
   const account = state.account;
+  document.documentElement.dataset.role = account?.role ?? 'public';
   const hash = location.hash;
   const verification = hash.startsWith('#verify-athlete/');
   updateBrand();
@@ -1042,7 +1057,15 @@ function render() {
   app.replaceChildren(...[view].flat(3).filter(element => element != null));
 }
 function refresh() {
-  load().catch(error => {app.setAttribute('aria-busy','false');say(error.message,true);});
+  load().catch(error => {
+    app.setAttribute('aria-busy','false');
+    if (state) say(error.message,true);
+    else app.replaceChildren(errorState('TrackSpot couldn’t load','Check that the server is running, then try again.',() => {
+      app.setAttribute('aria-busy','true');
+      app.replaceChildren(loadingState('Loading TrackSpot…'));
+      refresh();
+    }));
+  });
 }
 window.addEventListener('hashchange',() => {
   say('');

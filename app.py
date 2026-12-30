@@ -504,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         assets = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
                   '/style.css': ('style.css', 'text/css'), '/theme.js': ('theme.js', 'text/javascript'),
+                  '/icon.svg': ('icon.svg', 'image/svg+xml'),
                   '/logo-light.png': ('logo-light.png', 'image/png'),
                   '/logo-dark.png': ('logo-dark.png', 'image/png'),
                   '/track-hero.jpg': ('track-hero.jpg', 'image/jpeg')}
