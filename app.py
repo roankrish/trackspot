@@ -2,7 +2,7 @@
 import argparse
 from contextlib import closing
 import csv
-from datetime import date
+from datetime import date, timedelta
 from getpass import getpass
 import hashlib
 from http.cookies import SimpleCookie
@@ -19,13 +19,17 @@ from urllib.parse import urlsplit
 
 import athlete_signup
 import championships
+from fields import clean, option, optional
+import finder
 import headshots
 import password_reset
 import photos
+import progression
 from scoring import (
     CATEGORIES, DISCIPLINES, EVENTS, LEVELS, TRACK_SEASONS, academic_index, best_marks, disciplines, mark, number,
     program_fit, program_for_category, standards_by_category,
 )
+import timeline
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'tracker.sqlite3'
@@ -36,6 +40,7 @@ FIELDS = ('marks', 'gpa', 'sat', 'act', 'contact', 'academic', 'overall', 'backg
 REVIEW_STATUSES = ('Submitted', 'Interested', 'Closed', 'Offered')
 BACKGROUND_FIELDS = ('high_school', 'club_team', 'hometown', 'graduation_year')
 SUPPORT_STATUSES = ('Open', 'In progress', 'Resolved')
+ROSTER_LIMIT = 500
 DEFAULT_RECRUITING_SCORES = {'athletic': True, 'overall': True}
 ACADEMIC_DISPLAYS = ('index', 'eligibility')
 ELIGIBLE_GPA = 2.3
@@ -107,6 +112,8 @@ def initialize():
         """)
         password_reset.initialize(db)
         championships.initialize(db)
+        progression.initialize(db)
+        timeline.initialize(db)
         db.execute('BEGIN IMMEDIATE')
         user_columns = {column['name'] for column in db.execute('PRAGMA table_info(users)')}
         for column in ('coach_verified_at', 'email_verified_at'):
@@ -141,27 +148,6 @@ def validate_password(password):
 def new_password_hash(password):
     salt = secrets.token_hex(16)
     return salt + ':' + password_hash(password, salt)
-
-
-def clean(value, maximum, required=False):
-    if not isinstance(value, str) or len(value.strip()) > maximum or (required and not value.strip()):
-        raise ValueError(f'Enter text of up to {maximum} characters.')
-    return value.strip()
-
-
-def option(value, choices):
-    if value not in choices:
-        raise ValueError('Choose a listed option.')
-    return value
-
-
-def optional(value, low, high, integer=False):
-    if value in ('', None):
-        return None
-    result = number(value, low, high)
-    if integer and not result.is_integer():
-        raise ValueError('Enter a whole number.')
-    return int(result) if integer else result
 
 
 def shared_fields(profile, key):
@@ -429,11 +415,14 @@ def dashboard(db, user):
         result['programs'] = []
         for row in programs:
             program = json.loads(row['data'])
-            item = {'id': row['id'], **program_page(program)}
+            item = {'id': row['id'], **program_page(program), 'standards': finder.posted_standards(program, data['category'])}
             matching = program_for_category(program, data['category'])
             if matching is not None and recruiting_scores(program)['athletic']:
                 item['athletic_fit'] = history.fit(data, matching)
             result['programs'].append(item)
+        result['results'] = [{**item, 'beats_pr': progression.beats_listed(item, data)}
+                             for item in progression.load(db, user['id'])]
+        result['visits_waiting'] = sum(item['visit_waiting'] for item in timeline.athlete_threads(db, user['id']))
         rows = db.execute('SELECT s.*, u.data other, u.coach_verified_at FROM submissions s JOIN users u ON u.id = s.coach '
                           'WHERE s.athlete = ? ORDER BY s.created DESC', (user['id'],))
     else:
@@ -460,8 +449,10 @@ def dashboard(db, user):
         if score_options[primary_score]:
             result['athletes'].sort(key=lambda item: (item['scores'].get(primary_score) is not None,
                                                      item['scores'].get(primary_score) or 0), reverse=True)
-        rows = db.execute('SELECT s.*, u.data other, photo.public_id FROM submissions s JOIN users u ON u.id = s.athlete '
-                          'LEFT JOIN athlete_headshots photo ON photo.athlete = u.id '
+        result['visits_waiting'] = sum(item['visit_waiting'] for item in timeline.coach_threads(db, user['id']))
+        rows = db.execute('SELECT s.*, u.data other, photo.public_id, action.public_id action_id FROM submissions s '
+                          'JOIN users u ON u.id = s.athlete LEFT JOIN athlete_headshots photo ON photo.athlete = u.id '
+                          'LEFT JOIN athlete_action_photos action ON action.athlete = u.id '
                           'WHERE s.coach = ? ORDER BY s.created DESC', (user['id'],))
     for row in rows:
         other = json.loads(row['other'])
@@ -480,6 +471,7 @@ def dashboard(db, user):
             item.update(project(profile, allowed, row['public_id'], academic_display=data['academic_display']))
             if row['full_profile']:
                 item['details']['target_division'] = profile['level']
+                item['action_photo_url'] = action_photo_url(row['action_id'])
             item['needs_review'] = bool(row['needs_review'])
             if matching_program is not None and can_share_program_evaluation(matching_program, allowed):
                 score, status = program_fit(profile, matching_program, score_enabled=score_options['overall'])
@@ -489,6 +481,20 @@ def dashboard(db, user):
             include_championship_score(item, history, profile, matching_program, allowed)
         result['submissions'].append(item)
     return result
+
+
+def coach_progression(db, coach, athlete):
+    """Return dated results only when this coach can already see the athlete's event marks."""
+    row = db.execute("SELECT u.data, s.full_profile FROM users u LEFT JOIN submissions s ON s.athlete = u.id AND s.coach = ? "
+                     "WHERE u.id = ? AND u.role = 'athlete'", (coach['id'], athlete)).fetchone()
+    if row is None:
+        return None
+    profile = json.loads(row['data'])
+    visible = row['full_profile'] == 1 or (
+        row['full_profile'] == 0 and 'marks' in shared_fields(profile, 'application_visible')) or (
+        profile['discover'] and program_for_category(json.loads(coach['data']), profile['category']) is not None
+        and 'marks' in shared_fields(profile, 'search_visible'))
+    return progression.build(progression.load(db, athlete), profile) if visible else None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -515,6 +521,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         assets = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
                   '/style.css': ('style.css', 'text/css'), '/theme.js': ('theme.js', 'text/javascript'),
+                  '/progression.js': ('progression.js', 'text/javascript'),
+                  '/timeline.js': ('timeline.js', 'text/javascript'),
+                  '/finder.js': ('finder.js', 'text/javascript'),
                   '/icon.svg': ('icon.svg', 'image/svg+xml'),
                   '/logo-light.png': ('logo-light.png', 'image/png'),
                   '/logo-dark.png': ('logo-dark.png', 'image/png'),
@@ -540,6 +549,8 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_headshot(match[1])
         elif match := re.fullmatch(r'/api/action-photo/([A-Za-z0-9_-]{32})', self.path):
             self.serve_action_photo(match[1])
+        elif match := re.fullmatch(r'/api/(progression|timeline)(?:/([0-9]{1,15}))?', self.path):
+            self.serve_history(match[1], match[2] and int(match[2]))
         else:
             self.reply(404, {'error': 'Page unavailable.'})
 
@@ -558,6 +569,31 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, row['image'], 'image/jpeg')
         else:
             self.reply(404, {'error': 'Photo unavailable.'})
+
+    def serve_history(self, kind, person):
+        with closing(connect()) as db:
+            db.execute('BEGIN')
+            user, _ = self.identity(db)
+            role = user['role'] if user else None
+            if role not in ('coach', 'athlete') or (role == 'coach' and user['coach_verified_at'] is None):
+                self.reply(403, {'error': 'Sign in to view this page.'})
+                return
+            if kind == 'timeline':
+                if person is None:
+                    listing = timeline.coach_threads if role == 'coach' else timeline.athlete_threads
+                    result = {'threads': listing(db, user['id'])}
+                else:
+                    view = timeline.coach_timeline if role == 'coach' else timeline.athlete_timeline
+                    result = view(db, user['id'], person)
+            elif role == 'coach' and person is not None:
+                series = coach_progression(db, user, person)
+                result = None if series is None else {'series': series}
+            else:
+                result = None
+        if result is None:
+            self.reply(404, {'error': 'This history is unavailable.'})
+        else:
+            self.reply(200, result)
 
     def do_POST(self):
         if (self.headers.get_content_type() != 'application/json'
@@ -580,7 +616,8 @@ class Handler(BaseHTTPRequestHandler):
                                  '/api/review', '/api/accept-offer', '/api/roster-add',
                                  '/api/request-coach-code', '/api/register-coach', '/api/verify-coach',
                                  '/api/issue-coach-code', '/api/revoke-coach-code', '/api/decline-coach-request',
-                                 '/api/reset-password', '/api/register'):
+                                 '/api/reset-password', '/api/register', '/api/save-roster-target',
+                                 '/api/save-standards-sharing', '/api/use-result-as-pr', '/api/timeline-add'):
                     db.execute('BEGIN IMMEDIATE')
                 user, token = self.identity(db)
                 result, cookie = self.mutate(db, user, token, data)
@@ -698,12 +735,32 @@ class Handler(BaseHTTPRequestHandler):
                 verify_coach(db, data, user)
                 return {}, None
             raise PermissionError('Verify your coach account to access recruiting features.')
-        if action in ('save', 'save-program-page', 'save-recruiting-scores') and role == 'coach':
+        if action in ('visit-respond', 'visit-cancel'):
+            timeline.respond(db, uid, role, action, data)
+        elif action in ('timeline-add', 'timeline-share', 'timeline-delete', 'note-add', 'note-delete') and role == 'coach':
+            timeline.coach_action(db, uid, action, data)
+        elif action == 'timeline-add' and role == 'athlete':
+            option(data['kind'], ('visit',))
+            if not db.execute('SELECT 1 FROM users WHERE id = ? AND coach_verified_at IS NOT NULL', (data['id'],)).fetchone():
+                raise ValueError('This program is unavailable.')
+            timeline.add_visit(db, data['id'], uid, 'athlete', data, date.today())
+        elif action == 'find-programs' and role == 'athlete':
+            return self.find_programs(db, user, data), None
+        elif action in ('save-result', 'delete-result', 'use-result-as-pr') and role == 'athlete':
+            self.change_results(db, user, action, data)
+        elif action in ('save', 'save-program-page', 'save-recruiting-scores', 'save-roster-target',
+                        'save-standards-sharing') and role == 'coach':
             saved = json.loads(user['data'])
             if action == 'save-program-page':
                 saved['page'] = save_program_page(data)
             elif action == 'save-recruiting-scores':
                 saved.update(save_recruiting_scores(data))
+            elif action == 'save-roster-target':
+                saved['roster_target'] = optional(data['target'], 1, ROSTER_LIMIT, integer=True)
+            elif action == 'save-standards-sharing':
+                if not isinstance(data['publish'], bool):
+                    raise ValueError('Choose whether to show your standards.')
+                saved['publish_standards'] = data['publish']
             else:
                 updated = save_program({**data, 'name': saved['name'], 'level': saved['level']})
                 standards = standards_by_category(saved)
@@ -730,17 +787,17 @@ class Handler(BaseHTTPRequestHandler):
                                          'WHERE image <> excluded.image',
                                          (uid, headshots.encode(data['headshot']), secrets.token_urlsafe(24)))
                     changed = changed or bool(updated.rowcount)
-            if changed:
-                db.execute('UPDATE submissions SET needs_review = 1 WHERE athlete = ?', (uid,))
-            # Coaches don't see the action photo, so changing it doesn't ask them to review again.
             if 'action_photo' in data:
                 if data['action_photo'] is None:
-                    db.execute('DELETE FROM athlete_action_photos WHERE athlete = ?', (uid,))
+                    updated = db.execute('DELETE FROM athlete_action_photos WHERE athlete = ?', (uid,))
                 else:
-                    db.execute('INSERT INTO athlete_action_photos (athlete, image, public_id) VALUES (?, ?, ?) '
-                               'ON CONFLICT (athlete) DO UPDATE SET image = excluded.image, public_id = excluded.public_id '
-                               'WHERE image <> excluded.image',
-                               (uid, photos.clean(data['action_photo']), secrets.token_urlsafe(24)))
+                    updated = db.execute('INSERT INTO athlete_action_photos (athlete, image, public_id) VALUES (?, ?, ?) '
+                                         'ON CONFLICT (athlete) DO UPDATE SET image = excluded.image, public_id = excluded.public_id '
+                                         'WHERE image <> excluded.image',
+                                         (uid, photos.clean(data['action_photo']), secrets.token_urlsafe(24)))
+                changed = changed or bool(updated.rowcount)
+            if changed:
+                db.execute('UPDATE submissions SET needs_review = 1 WHERE athlete = ?', (uid,))
         elif action in ('submit', 'confirm-application-sharing') and role == 'athlete':
             if data.get('confirm_full_profile') is not True:
                 raise ValueError('Confirm full-profile sharing first.')
@@ -791,6 +848,27 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise PermissionError('This action is unavailable for your account.')
         return {}, None
+
+    def change_results(self, db, user, action, data):
+        uid = user['id']
+        if action == 'save-result':
+            progression.save(db, uid, data)
+        elif action == 'delete-result':
+            progression.delete(db, uid, data['id'])
+        else:
+            result = next((item for item in progression.load(db, uid) if item['id'] == data['id']), None)
+            profile = json.loads(user['data'])
+            if result is None or not progression.beats_listed(result, profile):
+                raise ValueError('This result is unavailable or no better than your listed PR.')
+            profile.setdefault('seasonal_marks', {}).setdefault(result['season'], {})[result['event']] = result['mark']
+            db.execute('UPDATE users SET data = ? WHERE id = ?', (json.dumps(profile), uid))
+        db.execute('UPDATE submissions SET needs_review = 1 WHERE athlete = ?', (uid,))
+
+    def find_programs(self, db, user, data):
+        category = json.loads(user['data'])['category']
+        answers = finder.read_answers(data)
+        rows = db.execute("SELECT id, data FROM users WHERE role = 'coach' AND coach_verified_at IS NOT NULL ORDER BY id")
+        return {'results': [{'id': row['id'], **finder.evaluate(json.loads(row['data']), category, answers)} for row in rows]}
 
     def administer(self, db, uid, action, data):
         if action == 'issue-coach-code':
@@ -862,6 +940,59 @@ def seed_demo_recruits(db, coach):
             db.executemany('INSERT INTO roster (athlete, coach, season) VALUES (?, ?, ?)', seasons)
 
 
+def seed_demo_results(db):
+    """Give fictional demo athletes two seasons of results that end at their listed marks."""
+    if db.execute('SELECT 1 FROM athlete_results').fetchone():
+        return
+    today = date.today()
+    last = today.year if today >= date(today.year, 6, 1) else today.year - 1
+    # Percent away from the listed mark at each meet, oldest first.
+    paths = ((5.2, 4.1, 4.6, 3.0, 2.6, .9, 1.4, 0), (3.8, 4.4, 2.1, 2.5, 2.9, 1.2, 0, .6), (2.4, 1.9, 2.2, 1.1, 0, .8, 1.5, 1.2))
+    athletes = db.execute("SELECT id, data FROM users WHERE role = 'athlete' AND "
+                          "(email = 'runner@example.test' OR email LIKE 'mock-athlete-%@example.test') ORDER BY id")
+    for position, row in enumerate(athletes.fetchall()):
+        profile = json.loads(row['data'])
+        marks = [(event, value, 'outdoor') for event, value in profile['marks'].items()]
+        marks += [(event, value, season) for season, entries in profile.get('seasonal_marks', {}).items()
+                  for event, value in entries.items()]
+        for offset, (event, best, season) in enumerate(marks):
+            path = paths[(position + offset) % len(paths)]
+            sign = 1 if EVENTS[event] == 'seconds' else -1
+            for index, gap in enumerate(path):
+                year, meet = last - 1 + index // 4, index % 4
+                month = (1, 1, 2, 3)[meet] if season == 'indoor' else (3, 4, 4, 5)[meet]
+                db.execute('INSERT INTO athlete_results (athlete, event, season, mark, date, meet) VALUES (?, ?, ?, ?, ?, ?)',
+                           (row['id'], event, season, round(best * (1 + sign * gap / 100), 2),
+                            date(year, month, (8, 24, 27, 16)[meet] - position % 5).isoformat(),
+                            ('Example Opener', 'Example Invitational', 'Example Relays', 'Example Championships')[meet]))
+
+
+def seed_demo_timeline(db, coach):
+    if db.execute('SELECT 1 FROM contact_events').fetchone():
+        return
+    today, now = date.today(), int(time.time())
+    applicants = db.execute("SELECT s.athlete FROM submissions s JOIN users u ON u.id = s.athlete WHERE s.coach = ? "
+                            "AND u.email LIKE 'mock-athlete-%@example.test' ORDER BY s.athlete LIMIT 9", (coach,)).fetchall()
+    history = (
+        (('call', -1, 'Talked through training volume and class schedule.', 1), ('message', -9, 'Sent the program overview.', 1),
+         ('meet', -30, 'Watched the final. Strong last 50 meters.', 0), ('visit', 12, 'Campus tour and practice.', 'athlete')),
+        (('message', 0, 'Asked for a current transcript.', 1), ('visit', 20, 'Weekend visit with the team.', 'athlete')),
+        (('call', -4, 'Introductory call with the family.', 1),),
+        (('meet', -16, 'Scouted at Example Invitational.', 0), ('message', -20, 'Shared the travel schedule.', 1)),
+        (('visit', 9, 'Junior day.', 'coach'), ('call', -12, 'Discussed event group fit.', 0)),
+    )
+    for row, entries in zip(applicants, history):
+        for kind, days, summary, detail in entries:
+            visit = kind == 'visit'
+            db.execute('INSERT INTO contact_events (athlete, coach, kind, date, summary, shared, visit_status, proposed_by, created) '
+                       'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                       (row['athlete'], coach, kind, (today + timedelta(days=days)).isoformat(), summary, 1 if visit else detail,
+                        'Proposed' if visit else None, detail if visit else None, now))
+    if applicants:
+        db.execute('INSERT INTO coach_notes (athlete, coach, body, created) VALUES (?, ?, ?, ?)',
+                   (applicants[0]['athlete'], coach, 'Fictional note: compare with the current sprint group before an offer.', now))
+
+
 def seed():
     with closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
@@ -894,6 +1025,9 @@ def seed():
                            ('coach@example.test',)).fetchone()
         if coach:
             seed_demo_recruits(db, coach['id'])
+        seed_demo_results(db)
+        if coach:
+            seed_demo_timeline(db, coach['id'])
 
 
 def main():

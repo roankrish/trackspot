@@ -1,4 +1,5 @@
 import base64
+from contextlib import closing
 import unittest
 
 import app
@@ -60,18 +61,27 @@ class ActionPhotoTest(TrackerTestCase):
         self.assertIsNone(self.state(athlete)['action_photo_url'])
         self.request(new_path, status=404)
 
-    def test_photo_is_not_sent_to_coaches_or_saved_by_them(self):
+    def test_photo_follows_full_application_sharing(self):
         athlete = self.athlete()
         _, invitation = self.request('issue-coach-code', AFFILIATION, self.admin)
         _, coach = self.request('register-coach', {'email': AFFILIATION['email'], 'code': invitation['code'], 'password': PASSWORD})
         coach = coach['session']
         program, = self.state(athlete)['programs']
+        profile = {**self.state(athlete)['data'], 'discover': True, 'search_visible': ['marks']}
+        self.request('save', {**profile, 'action_photo': encoded(jpeg())}, athlete)
+        self.assertNotIn('action-photo', str(self.state(coach)))
+
         self.request('submit', {'id': program['id'], 'confirm_full_profile': True}, athlete)
-        self.request('review', {'id': self.state(coach)['submissions'][0]['id'], 'review': 'Interested'}, coach)
-        self.request('save', {**self.state(athlete)['data'], 'action_photo': encoded(jpeg())}, athlete)
-        state = self.state(coach)
-        self.assertNotIn('action-photo', str(state))
-        self.assertFalse(state['submissions'][0]['needs_review'])
+        submission, = self.state(coach)['submissions']
+        self.assertEqual(submission['action_photo_url'], self.state(athlete)['action_photo_url'])
+        self.assertNotIn('action-photo', str(self.state(coach)['athletes']))
+        self.request('review', {'id': submission['id'], 'review': 'Interested'}, coach)
+        self.request('save', {**profile, 'action_photo': encoded(jpeg(width=900))}, athlete)
+        self.assertTrue(self.state(coach)['submissions'][0]['needs_review'])
+
+        with closing(app.connect()) as db, db:
+            db.execute('UPDATE submissions SET full_profile = 0')
+        self.assertNotIn('action-photo', str(self.state(coach)))
         self.request('save', {'action_photo': encoded(jpeg())}, '', 403)
 
 
